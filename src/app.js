@@ -2,8 +2,12 @@ import cors from "cors";
 import express from "express";
 
 import { env } from "./config/env.js";
+import adminProductRoutes from "./routes/admin-product.routes.js";
 import authRoutes from "./routes/auth.routes.js";
+import categoryRoutes from "./routes/category.routes.js";
 import healthRoutes from "./routes/health.routes.js";
+import productRoutes from "./routes/product.routes.js";
+import sellerProductRoutes from "./routes/seller-product.routes.js";
 import errorHandler from "./middleware/error-handler.js";
 import notFound from "./middleware/not-found.js";
 
@@ -30,6 +34,10 @@ app.use(express.urlencoded({ extended: true, limit: "100kb" }));
 
 app.use("/", healthRoutes);
 app.use("/api/auth", authRoutes);
+app.use("/api/categories", categoryRoutes);
+app.use("/api/products", productRoutes);
+app.use("/api/seller/products", sellerProductRoutes);
+app.use("/api/admin/products", adminProductRoutes);
 
 app.use(notFound);
 app.use(errorHandler);
