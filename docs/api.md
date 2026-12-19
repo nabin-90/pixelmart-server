@@ -1,0 +1,142 @@
+# PixelMart API Reference
+
+Base URL: `http://localhost:8000` (local development)
+
+All responses use one shape:
+
+```json
+{ "success": true, "message": "...", "data": { } }
+{ "success": false, "message": "..." }
+```
+
+## Authentication
+
+Protected routes require a Better Auth JWT (issued by the Next.js
+client, verified by this server against its public JWKS endpoint):
+
+```
+Authorization: Bearer <JWT>
+```
+
+- Missing/invalid/expired token → `401`
+- Authenticated but insufficient role → `403`
+- Database unavailable during auth check → `503`
+
+Roles are exact: `buyer`, `seller`, `admin`. Seller identity always
+comes from the verified token — never from the request body.
+
+## Public routes (no auth)
+
+| Route | Description |
+| --- | --- |
+| `GET /` | API welcome message |
+| `GET /api/health` | Server + MongoDB ping status |
+| `GET /api/categories` | Active categories, sorted by `sortOrder` |
+| `GET /api/products` | Approved products (search/filter/sort below) |
+| `GET /api/products/featured` | Up to 6 approved products (top rated) |
+| `GET /api/products/trending` | Approved products by `totalSales` desc |
+| `GET /api/products/:id` | One approved product (`400` invalid id, `404` missing/unpublished) |
+
+### Product list query parameters (all combinable)
+
+| Parameter | Meaning |
+| --- | --- |
+| `search` (alias `q`) | Text search over name, description, tags, software, seller name (regex-escaped server-side) |
+| `category` | Category slug (e.g. `ui-kits`) |
+| `categoryId` | Category id (24-hex ObjectId) |
+| `minPrice`, `maxPrice` | Effective (`finalPrice`) price range, inclusive, ≥ 0 |
+| `minRating` | Minimum `averageRating`, 0–5 |
+| `fileType` | Exact file type, case-insensitive (e.g. `ZIP`) |
+| `sort` | `price-low-to-high` \| `price-high-to-low` \| `recently-added` (default) \| `best-selling` |
+
+Invalid values → `400`. No pagination yet (by design this phase).
+
+Public product responses never include `sellerId`, `rejectionReason`,
+or internal fields.
+
+## Authenticated identity
+
+| Route | Auth | Role |
+| --- | --- | --- |
+| `GET /api/auth/me` | Bearer JWT | any | Returns `{ id, role, status }` only |
+
+## Seller routes (Bearer JWT + seller role)
+
+| Route | Description |
+| --- | --- |
+| `POST /api/seller/products` | Create product (starts `pending`) |
+| `GET /api/seller/products?status=` | Own products, optional status filter |
+| `GET /api/seller/products/:id` | Own product (`403` if not owner, `404` if missing, `400` if id malformed) |
+| `PATCH /api/seller/products/:id` | Update own product; any change resets status to `pending` and clears the rejection reason |
+| `DELETE /api/seller/products/:id` | Archive own product (soft delete; never publicly visible) |
+
+Create/update body (server-controlled fields `sellerId`, `slug`,
+`status`, `finalPrice`, `averageRating`, `totalSales`,
+`rejectionReason` are ignored if sent):
+
+```json
+{
+  "name": "Required, ≤120 chars",
+  "shortDescription": "Required, ≤500 chars",
+  "description": "Required, ≤20000 chars",
+  "categoryId": "24-hex id of an active category",
+  "thumbnail": "Required valid http(s) URL",
+  "previewImages": ["optional http(s) URLs, max 10"],
+  "regularPrice": 49,
+  "discountPrice": 29,
+  "tags": ["optional", "lowercased", "deduplicated"],
+  "software": "Figma",
+  "fileType": "ZIP",
+  "fileSize": 45600000
+}
+```
+
+`finalPrice` is computed server-side (`discountPrice ?? regularPrice`).
+`fileSize` accepts a byte count (number) or a short display string
+(e.g. `"45 MB"`).
+
+## Admin routes (Bearer JWT + admin role)
+
+| Route | Description |
+| --- | --- |
+| `GET /api/admin/products?status=` | All products, optional status filter (`pending\|approved\|rejected\|archived`) |
+| `PATCH /api/admin/products/:id/approve` | Approve a pending product (`409` if not pending) |
+| `PATCH /api/admin/products/:id/reject` | Body `{ "reason": "..." }` required; stores `rejectionReason` |
+| `PATCH /api/admin/products/:id/archive` | Archive a product (idempotent) |
+| `DELETE /api/admin/products/:id` | Archive (safe delete; record retained) |
+
+Admins see `rejectionReason`; sellers see their own product's
+rejection reason. The public never does.
+
+## Error codes
+
+| Code | Meaning |
+| --- | --- |
+| `400` | Validation failed (fields, ids, prices, query params, JSON) |
+| `401` | Missing/invalid/expired token, stale role, deleted user |
+| `403` | Insufficient role, not the owner, blocked account |
+| `404` | Route or product not found / not publicly visible |
+| `409` | Invalid status transition (e.g. approving a non-pending product) |
+| `413` | Request body too large |
+| `503` | Database unavailable (health check or auth lookup) |
+
+Unique errors never expose stack traces, tokens, or credentials.
+
+## Limitations (by design, later phases)
+
+- No product file uploads or private storage — only `fileType` /
+  `fileSize` metadata is collected; there are no download endpoints.
+- No pagination, reviews, cart/checkout, payments, commissions,
+  aggregation, indexing, or recommendations yet.
+- `averageRating` / `totalSales` are server-owned counters (currently
+  `0` until reviews/sales phases populate them) and cannot be set by
+  clients.
+
+## Category seeding
+
+```bash
+npm run seed:categories   # idempotent upsert by slug
+```
+
+Seeds: Website Templates, UI Kits, Source Code, Graphics,
+Illustrations, Ebooks, Presentation Templates.
