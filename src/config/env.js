@@ -11,7 +11,12 @@ const projectRoot = path.resolve(
 );
 dotenv.config({ path: path.join(projectRoot, ".env"), quiet: true });
 
-const REQUIRED_VARIABLES = ["CLIENT_URLS", "MONGODB_URI", "MONGODB_DB_NAME"];
+const REQUIRED_VARIABLES = [
+  "BETTER_AUTH_URL",
+  "CLIENT_URLS",
+  "MONGODB_URI",
+  "MONGODB_DB_NAME",
+];
 
 const missing = REQUIRED_VARIABLES.filter(
   (name) => !process.env[name]?.trim()
@@ -69,6 +74,27 @@ function parseClientUrls(rawValue) {
   return [...new Set(origins)];
 }
 
+function parseBetterAuthUrl(rawValue) {
+  let url;
+  try {
+    url = new URL(rawValue.trim());
+  } catch {
+    throw new Error("Invalid BETTER_AUTH_URL environment variable");
+  }
+  const isValid =
+    (url.protocol === "http:" || url.protocol === "https:") &&
+    !url.username &&
+    !url.password &&
+    !url.search &&
+    !url.hash;
+  if (!isValid) {
+    throw new Error("Invalid BETTER_AUTH_URL environment variable");
+  }
+  // Normalize: origin plus path without a trailing slash. This value
+  // is the JWT issuer/audience and the base for the JWKS URL.
+  return url.origin + url.pathname.replace(/\/+$/, "");
+}
+
 const mongodbDbName = process.env.MONGODB_DB_NAME.trim();
 if (mongodbDbName !== "pixelmart") {
   throw new Error("Invalid MONGODB_DB_NAME environment variable");
@@ -77,6 +103,7 @@ if (mongodbDbName !== "pixelmart") {
 const nodeEnv = parseNodeEnv(process.env.NODE_ENV);
 
 export const env = Object.freeze({
+  betterAuthUrl: parseBetterAuthUrl(process.env.BETTER_AUTH_URL),
   port: parsePort(process.env.PORT),
   nodeEnv,
   isProduction: nodeEnv === "production",
