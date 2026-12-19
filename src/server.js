@@ -1,18 +1,47 @@
-import express from "express";
-import cors from "cors";
-import "dotenv/config";
+import { closeDB, connectDB } from "./config/db.js";
+import { env } from "./config/env.js";
+import app from "./app.js";
 
-const app = express();
+let server = null;
 
-app.use(cors());
-app.use(express.json());
+async function startServer() {
+  try {
+    await connectDB();
+  } catch (err) {
+    console.error(`Failed to start PixelMart API: ${err.message}`);
+    process.exit(1);
+  }
 
-app.get("/", (req, res) => {
-  res.send("PixelMart Server is running!");
+  server = app.listen(env.port, () => {
+    console.log(
+      `PixelMart API listening on port ${env.port} (${env.nodeEnv})`
+    );
+  });
+
+  server.on("error", (err) => {
+    console.error(`Failed to start PixelMart API: ${err.code || err.message}`);
+    process.exit(1);
+  });
+}
+
+async function shutdown(signal) {
+  console.log(`Received ${signal}. Shutting down gracefully...`);
+  try {
+    if (server) {
+      await new Promise((resolve) => server.close(resolve));
+    }
+    await closeDB();
+    process.exit(0);
+  } catch {
+    process.exit(1);
+  }
+}
+
+process.on("SIGINT", () => {
+  shutdown("SIGINT");
+});
+process.on("SIGTERM", () => {
+  shutdown("SIGTERM");
 });
 
-const PORT = process.env.PORT || 8000;
-
-app.listen(PORT, () => {
-  console.log(`PixelMart server running on port ${PORT}`);
-});
+startServer();
