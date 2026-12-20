@@ -3,6 +3,7 @@ import express from "express";
 
 import { env } from "./config/env.js";
 import adminProductRoutes from "./routes/admin-product.routes.js";
+import adminUserRoutes from "./routes/admin-user.routes.js";
 import authRoutes from "./routes/auth.routes.js";
 import categoryRoutes from "./routes/category.routes.js";
 import healthRoutes from "./routes/health.routes.js";
@@ -38,6 +39,7 @@ app.use("/api/categories", categoryRoutes);
 app.use("/api/products", productRoutes);
 app.use("/api/seller/products", sellerProductRoutes);
 app.use("/api/admin/products", adminProductRoutes);
+app.use("/api/admin/users", adminUserRoutes);
 
 app.use(notFound);
 app.use(errorHandler);

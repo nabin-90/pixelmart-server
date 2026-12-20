@@ -46,6 +46,13 @@ export function getDB() {
   return db;
 }
 
+export function getMongoClient() {
+  if (!client) {
+    throw new Error("Database not connected. Call connectDB() first.");
+  }
+  return client;
+}
+
 export async function pingDB() {
   const database = getDB();
   await database.command({ ping: 1 });
