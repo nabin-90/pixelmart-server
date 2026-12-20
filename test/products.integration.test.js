@@ -560,7 +560,9 @@ describe("public product API", () => {
     const ok = await req("GET", `/api/products/${productIds.A}`);
     assert.equal(ok.status, 200);
     assert.equal(ok.body.data.slug, "alpha-ui-kit-pro");
-    assert.ok(!("sellerId" in ok.body.data));
+    // Phase 8: sellerId is the minimum public seller identity needed
+    // to link to /sellers/:id; internal fields stay hidden.
+    assert.equal(ok.body.data.sellerId, String(users.seller1._id));
     assert.ok(!("rejectionReason" in ok.body.data));
 
     const invalid = await req("GET", "/api/products/nope");

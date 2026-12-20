@@ -629,10 +629,14 @@ export function serializeProduct(doc) {
   };
 }
 
-// Public view: no seller id, rejection reason, or internal fields.
+// Public view: no rejection reason or internal fields. sellerId is
+// the minimum safe public identity needed to link to the seller's
+// public profile — it is already public on approved listings via
+// the seller profile endpoint allowlist.
 export function serializePublicProduct(doc) {
   return {
     ...baseFields(doc),
+    sellerId: String(doc.sellerId),
     sellerName: doc.sellerName,
   };
 }

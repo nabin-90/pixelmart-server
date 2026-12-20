@@ -8,6 +8,7 @@ import authRoutes from "./routes/auth.routes.js";
 import categoryRoutes from "./routes/category.routes.js";
 import healthRoutes from "./routes/health.routes.js";
 import productRoutes from "./routes/product.routes.js";
+import sellerProfileRoutes from "./routes/seller-profile.routes.js";
 import sellerProductRoutes from "./routes/seller-product.routes.js";
 import errorHandler from "./middleware/error-handler.js";
 import notFound from "./middleware/not-found.js";
@@ -40,6 +41,7 @@ app.use("/api/products", productRoutes);
 app.use("/api/seller/products", sellerProductRoutes);
 app.use("/api/admin/products", adminProductRoutes);
 app.use("/api/admin/users", adminUserRoutes);
+app.use("/api/sellers", sellerProfileRoutes);
 
 app.use(notFound);
 app.use(errorHandler);
