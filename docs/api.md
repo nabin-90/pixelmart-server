@@ -36,6 +36,7 @@ comes from the verified token — never from the request body.
 | `GET /api/products/featured` | Up to 6 approved products (top rated) |
 | `GET /api/products/trending` | Approved products by `totalSales` desc |
 | `GET /api/products/:id` | One approved product (`400` invalid id, `404` missing/unpublished) |
+| `GET /api/sellers/:id` | Public seller profile + their approved products (`400` invalid id, `404` missing or non-seller account) |
 
 ### Product list query parameters (all combinable)
 
@@ -51,8 +52,35 @@ comes from the verified token — never from the request body.
 
 Invalid values → `400`. No pagination yet (by design this phase).
 
-Public product responses never include `sellerId`, `rejectionReason`,
-or internal fields.
+Public product responses never include `rejectionReason` or internal
+fields. They do include `sellerId` + `sellerName` — the minimum public
+identity needed to link to a seller profile.
+
+### Public seller profile
+
+`GET /api/sellers/:id` returns only allowlisted public fields:
+
+```json
+{
+  "success": true,
+  "message": "Seller profile fetched successfully",
+  "data": {
+    "seller": {
+      "id": "24-hex",
+      "name": "Jane Creator",
+      "image": "https://example.com/avatar.jpg",
+      "bio": "Maker of UI kits.",
+      "approvedProductCount": 3
+    },
+    "products": ["approved public products, newest first"]
+  }
+}
+```
+
+Only accounts whose role is `seller` are returned. Email, phone,
+account status, and all other user fields are never exposed.
+Products are filtered to `status: "approved"` (hence
+non-archived) for that seller. No authentication is required.
 
 ## Authenticated identity
 
@@ -107,6 +135,22 @@ Create/update body (server-controlled fields `sellerId`, `slug`,
 
 Admins see `rejectionReason`; sellers see their own product's
 rejection reason. The public never does.
+
+## Admin user routes (Bearer JWT + admin role)
+
+| Route | Description |
+| --- | --- |
+| `GET /api/admin/users` | All users, allowlisted fields only (name, email, role, status, image, phone, bio, emailVerified, createdAt, updatedAt) |
+| `GET /api/admin/users/:id` | One user (`404` if missing) |
+| `PATCH /api/admin/users/:id/role` | Body `{ "role": "buyer\|seller\|admin" }` only; extra fields or invalid role → `400`; self-demotion or demoting the last active admin → `409` |
+| `PATCH /api/admin/users/:id/block` | Sets status `blocked` (idempotent); self-block or blocking the last active admin → `409` |
+| `PATCH /api/admin/users/:id/unblock` | Restores status `active` (idempotent) |
+
+Role/status guards run inside a MongoDB transaction under a
+process-level mutation lock, counting only active admins. Changing
+a role invalidates outstanding JWTs for that user (role claim no
+longer matches the database record → `401`); blocking makes
+`verifyToken` return `403`.
 
 ## Error codes
 
