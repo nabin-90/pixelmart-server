@@ -113,6 +113,22 @@ function resolveProductObjectId(rawProductId) {
   return new ObjectId(rawProductId);
 }
 
+/**
+ * Non-throwing availability probe shared with checkout: returns the
+ * product document only when it exists, is approved, and its seller
+ * exists and is not blocked — the exact public availability rule.
+ */
+export async function findAvailableProduct(productObjectId, options = {}) {
+  const db = getDB();
+  const product = await db
+    .collection(PRODUCTS_COLLECTION)
+    .findOne({ _id: productObjectId }, options);
+  if (!product || product.status !== "approved") return null;
+  const seller = await findUserDocById(product.sellerId, options);
+  if (!seller || seller.status === "blocked") return null;
+  return product;
+}
+
 async function resolveAvailableProduct(productObjectId, options = {}) {
   const db = getDB();
   const product = await db

@@ -1,0 +1,247 @@
+import { ObjectId } from "mongodb";
+
+import { getDB } from "../config/db.js";
+import { CARTS_COLLECTION, findAvailableProduct } from "./cart.service.js";
+import { isValidObjectId } from "./product.service.js";
+import { runGuardedMutation } from "./user-management.service.js";
+
+// Checkout & buyer orders. Checkout converts the buyer's cart into
+// an order priced exclusively from current server product data
+// (snapshot at purchase time), in the same transaction that clears
+// the cart. Orders start as "pending_payment" — they are NEVER
+// marked paid here; verified payment is a later phase. The
+// {buyerId, idempotencyKey} unique index plus a replay lookup make
+// retries (including concurrent duplicates) return the existing
+// order instead of creating a second one.
+
+export const ORDERS_COLLECTION = "orders";
+export const ORDER_STATUSES = ["pending_payment"];
+
+const IDEMPOTENCY_KEY_MIN_LENGTH = 8;
+const IDEMPOTENCY_KEY_MAX_LENGTH = 128;
+
+function httpError(statusCode, message) {
+  const err = new Error(message);
+  err.statusCode = statusCode;
+  return err;
+}
+
+function toIsoString(value) {
+  if (value == null) return null;
+  const date = value instanceof Date ? value : new Date(value);
+  return Number.isNaN(date.getTime()) ? null : date.toISOString();
+}
+
+// ---------- Serializers (allowlists only) ----------
+
+export function serializeOrder(doc) {
+  return {
+    id: String(doc._id),
+    buyerId: String(doc.buyerId),
+    items: (doc.items || []).map((item) => ({
+      productId: String(item.productId),
+      sellerId: String(item.sellerId),
+      sellerName: item.sellerName ?? null,
+      name: item.name ?? null,
+      unitPrice: item.unitPrice,
+      regularPrice: item.regularPrice,
+      discountPrice: item.discountPrice ?? null,
+    })),
+    totalAmount: doc.totalAmount,
+    status: doc.status,
+    idempotencyKey: doc.idempotencyKey,
+    createdAt: toIsoString(doc.createdAt),
+    updatedAt: toIsoString(doc.updatedAt),
+  };
+}
+
+// ---------- Index ----------
+
+let indexPromise = null;
+
+async function ensureIndexes() {
+  if (!indexPromise) {
+    indexPromise = getDB()
+      .collection(ORDERS_COLLECTION)
+      .createIndex(
+        { buyerId: 1, idempotencyKey: 1 },
+        { unique: true, name: "orders_buyer_idempotency_uidx" }
+      )
+      .catch((err) => {
+        indexPromise = null;
+        throw err;
+      });
+  }
+  return indexPromise;
+}
+
+export { ensureIndexes };
+
+// ---------- Validation ----------
+
+function validateCheckoutBody(body) {
+  if (!body || typeof body !== "object" || Array.isArray(body)) {
+    throw httpError(400, "Request body must be a JSON object");
+  }
+  const extra = Object.keys(body).filter((key) => key !== "idempotencyKey");
+  if (extra.length > 0) {
+    throw httpError(400, "Only idempotencyKey may be provided");
+  }
+  const { idempotencyKey } = body;
+  if (typeof idempotencyKey !== "string" || !idempotencyKey.trim()) {
+    throw httpError(400, "idempotencyKey is required");
+  }
+  const trimmed = idempotencyKey.trim();
+  if (
+    trimmed.length < IDEMPOTENCY_KEY_MIN_LENGTH ||
+    trimmed.length > IDEMPOTENCY_KEY_MAX_LENGTH
+  ) {
+    throw httpError(
+      400,
+      `idempotencyKey must be between ${IDEMPOTENCY_KEY_MIN_LENGTH} and ${IDEMPOTENCY_KEY_MAX_LENGTH} characters`
+    );
+  }
+  return trimmed;
+}
+
+// ---------- Checkout ----------
+
+function isDuplicateKeyError(err) {
+  return err && (err.code === 11000 || err.codeName === "DuplicateKey");
+}
+
+async function findOrderByIdempotencyKey(buyerObjectId, key) {
+  return getDB()
+    .collection(ORDERS_COLLECTION)
+    .findOne({ buyerId: buyerObjectId, idempotencyKey: key });
+}
+
+export async function checkout(actorId, body) {
+  const idempotencyKey = validateCheckoutBody(body);
+  const buyerObjectId = new ObjectId(actorId);
+
+  await ensureIndexes();
+
+  try {
+    return await runGuardedMutation(async (session) => {
+      const options = session ? { session } : {};
+      const db = getDB();
+
+      // Idempotent replay first: a retry after a successful checkout
+      // (cart already cleared) returns the existing order.
+      const existing = await db
+        .collection(ORDERS_COLLECTION)
+        .findOne(
+          { buyerId: buyerObjectId, idempotencyKey },
+          options
+        );
+      if (existing) {
+        return { order: serializeOrder(existing), created: false };
+      }
+
+      const cart = await db
+        .collection(CARTS_COLLECTION)
+        .findOne({ buyerId: buyerObjectId }, options);
+      if (!cart || !cart.items || cart.items.length === 0) {
+        throw httpError(400, "Your cart is empty");
+      }
+
+      // Revalidate every item live and snapshot current server prices.
+      const snapshotItems = [];
+      let totalCents = 0;
+      for (const item of cart.items) {
+        const product = await findAvailableProduct(item.productId, options);
+        if (!product) {
+          throw httpError(
+            409,
+            "One or more products in your cart are no longer available"
+          );
+        }
+        snapshotItems.push({
+          productId: product._id,
+          sellerId: product.sellerId,
+          sellerName: product.sellerName,
+          name: product.name,
+          unitPrice: product.finalPrice,
+          regularPrice: product.regularPrice,
+          discountPrice: product.discountPrice ?? null,
+        });
+        totalCents += Math.round(product.finalPrice * 100);
+      }
+
+      const now = new Date();
+      const orderDoc = {
+        buyerId: buyerObjectId,
+        items: snapshotItems,
+        totalAmount: totalCents / 100,
+        status: "pending_payment",
+        idempotencyKey,
+        createdAt: now,
+        updatedAt: now,
+      };
+
+      let inserted;
+      try {
+        const result = await db
+          .collection(ORDERS_COLLECTION)
+          .insertOne(orderDoc, options);
+        inserted = { ...orderDoc, _id: result.insertedId };
+      } catch (err) {
+        if (isDuplicateKeyError(err)) {
+          // Lost a race outside this process's mutation lock; the
+          // transaction aborts, and the caller-side replay below
+          // resolves the winning order.
+          throw err;
+        }
+        throw err;
+      }
+
+      await db.collection(CARTS_COLLECTION).updateOne(
+        { buyerId: buyerObjectId },
+        { $set: { items: [], updatedAt: now } },
+        options
+      );
+
+      return { order: serializeOrder(inserted), created: true };
+    });
+  } catch (err) {
+    if (isDuplicateKeyError(err)) {
+      const existing = await findOrderByIdempotencyKey(
+        buyerObjectId,
+        idempotencyKey
+      );
+      if (existing) {
+        return { order: serializeOrder(existing), created: false };
+      }
+      throw httpError(409, "Checkout already processed for this request");
+    }
+    throw err;
+  }
+}
+
+// ---------- Buyer order reads ----------
+
+export async function listMyOrders(actorId) {
+  const db = getDB();
+  const docs = await db
+    .collection(ORDERS_COLLECTION)
+    .find({ buyerId: new ObjectId(actorId) })
+    .sort({ createdAt: -1, _id: -1 })
+    .toArray();
+  return docs.map(serializeOrder);
+}
+
+export async function getMyOrder(actorId, id) {
+  if (!isValidObjectId(id)) {
+    throw httpError(400, "Invalid order id");
+  }
+  const db = getDB();
+  const doc = await db.collection(ORDERS_COLLECTION).findOne({
+    _id: new ObjectId(id),
+    buyerId: new ObjectId(actorId),
+  });
+  if (!doc) {
+    throw httpError(404, "Order not found");
+  }
+  return serializeOrder(doc);
+}
