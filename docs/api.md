@@ -112,6 +112,25 @@ sellers. Admin/seller back-office views are unaffected.
 | --- | --- | --- |
 | `GET /api/auth/me` | Bearer JWT | any | Returns `{ id, role, status }` only |
 
+## Seller application routes (Bearer JWT + buyer role)
+
+Buyers apply to become sellers; admins review. Applications live in
+their own `seller_applications` collection with statuses
+`pending | approved | rejected`. At most one pending application per
+applicant (partial unique index; duplicates → `409`). Applicant
+identity always comes from the verified token — never the body.
+
+| Route | Description |
+| --- | --- |
+| `POST /api/seller-applications` | Submit application (`201`). Body: optional `{ "applicationNote": "≤500 chars" }` only — extra fields → `400`. Sellers/admins → `403`, blocked buyers → `403`, duplicate pending → `409` |
+| `GET /api/seller-applications/me` | Own latest application, or `data: null` when none |
+
+Application shape: `{ id, applicantId, status, applicationNote,
+rejectionReason, reviewedBy, reviewedAt, createdAt, updatedAt }`.
+Rejected applicants may submit a new application. Approval promotes
+the applicant to `seller` (existing buyer JWTs then mismatch the
+database role and get `401` until refreshed).
+
 ## Seller routes (Bearer JWT + seller role)
 
 | Route | Description |
@@ -159,6 +178,19 @@ Create/update body (server-controlled fields `sellerId`, `slug`,
 
 Admins see `rejectionReason`; sellers see their own product's
 rejection reason. The public never does.
+
+## Admin seller-application routes (Bearer JWT + admin role)
+
+| Route | Description |
+| --- | --- |
+| `GET /api/admin/seller-applications?status=` | All applications, optional status filter (`pending\|approved\|rejected`, invalid → `400`); newest first; each includes allowlisted `applicant` (`id, name, email, image, bio`) |
+| `GET /api/admin/seller-applications/:id` | One application + applicant (`400` malformed id, `404` missing) |
+| `PATCH /api/admin/seller-applications/:id/approve` | Empty body only. In one transaction: marks pending application approved (reviewer + date) and promotes a buyer applicant to `seller`. Already-seller/admin applicants keep their role. Non-pending → `409`; blocked applicant → `409` |
+| `PATCH /api/admin/seller-applications/:id/reject` | Body `{ "reason": "..." }` required (trimmed, ≤1000 chars, no extra fields → `400` otherwise). Stores reason/reviewer/date; role unchanged. Non-pending → `409` |
+
+Approving/rejecting is serialized with admin user mutations and runs
+in a MongoDB transaction when supported. Completed applications
+cannot be re-reviewed (`409`).
 
 ## Admin user routes (Bearer JWT + admin role)
 
