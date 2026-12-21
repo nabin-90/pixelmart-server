@@ -150,6 +150,32 @@ Quantity is fixed at 1 per product (one license per buyer) — there is
 no quantity field. Checkout/orders are a later phase; nothing here
 marks anything paid.
 
+## Checkout & order routes (Bearer JWT + buyer role)
+
+Checkout converts the buyer's cart into an order in one transaction,
+priced exclusively from current server product data. Orders are
+created as `pending_payment` — **never `paid`**; verified payment is
+a later phase, and `totalSales` is not incremented here.
+
+| Route | Description |
+| --- | --- |
+| `POST /api/checkout` | Body `{ "idempotencyKey": "8–128 chars" }` only (extra fields → `400`). Revalidates every cart item (approved + seller active); recomputes prices and snapshots them into the order; creates the order and clears the cart atomically. Empty cart → `400`; any unavailable item → `409` with the cart unchanged. Success → `201` |
+| `GET /api/orders` | Own orders, newest first |
+| `GET /api/orders/:id` | Own order only (`404` for another buyer's order, `400` for malformed id) |
+
+Idempotency: orders carry a unique `{buyerId, idempotencyKey}` index.
+Repeating a checkout with the same key — including concurrent
+retries — returns the existing order (`200`) without creating a
+duplicate or re-clearing anything. A different key on an empty cart
+is a fresh `400`.
+
+Order shape: `{ id, buyerId, items: [{ productId, sellerId,
+sellerName, name, unitPrice, regularPrice, discountPrice }],
+totalAmount, status: "pending_payment", idempotencyKey, createdAt,
+updatedAt }`. Prices are snapshots at checkout time, so later seller
+price edits never change a placed order. No payment secrets, secrets,
+or private product files are ever included.
+
 ## Seller routes (Bearer JWT + seller role)
 
 | Route | Description |
@@ -245,10 +271,11 @@ Unique errors never expose stack traces, tokens, or credentials.
 
 - No product file uploads or private storage — only `fileType` /
   `fileSize` metadata is collected; there are no download endpoints.
-- No pagination, reviews, checkout/orders, payments, commissions,
-  aggregation, indexing, or recommendations yet. (The buyer cart
-  above exists, but checkout and payment are later phases — nothing
-  is ever marked paid without a verified payment.)
+- No pagination, reviews, payments, downloads, commissions,
+  aggregation, indexing, or recommendations yet. (Cart, checkout,
+  and orders exist above, but orders stay `pending_payment` —
+  nothing is ever marked paid without a verified payment, and no
+  digital files are delivered yet.)
 - `averageRating` / `totalSales` are server-owned counters (currently
   `0` until reviews/sales phases populate them) and cannot be set by
   clients.
