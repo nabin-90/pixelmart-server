@@ -6,6 +6,7 @@ import adminProductRoutes from "./routes/admin-product.routes.js";
 import adminSellerApplicationRoutes from "./routes/admin-seller-application.routes.js";
 import adminUserRoutes from "./routes/admin-user.routes.js";
 import authRoutes from "./routes/auth.routes.js";
+import cartRoutes from "./routes/cart.routes.js";
 import categoryRoutes from "./routes/category.routes.js";
 import healthRoutes from "./routes/health.routes.js";
 import productRoutes from "./routes/product.routes.js";
@@ -46,6 +47,7 @@ app.use("/api/admin/users", adminUserRoutes);
 app.use("/api/sellers", sellerProfileRoutes);
 app.use("/api/seller-applications", sellerApplicationRoutes);
 app.use("/api/admin/seller-applications", adminSellerApplicationRoutes);
+app.use("/api/cart", cartRoutes);
 
 app.use(notFound);
 app.use(errorHandler);
