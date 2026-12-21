@@ -9,11 +9,15 @@ import { verifyBuyer } from "../middleware/role.middleware.js";
 
 const router = Router();
 
-// Buyer-only application routes. /me is registered before any
+// Submission is buyer-only. Reading your own latest application
+// (/me) stays available to any authenticated, non-blocked user so a
+// newly approved seller can still retrieve their approved
+// application after signing in again — the lookup is always scoped
+// to req.user.id in the service. /me is registered before any
 // dynamic segment so it can never be captured as an id.
-router.use(verifyToken, verifyBuyer);
+router.use(verifyToken);
 
-router.post("/", submitSellerApplication);
+router.post("/", verifyBuyer, submitSellerApplication);
 router.get("/me", getMySellerApplication);
 
 export default router;

@@ -248,10 +248,27 @@ describe("buyer submission", () => {
     assert.equal(none.body.data, null);
   });
 
-  it("GET /me is buyer-only (seller token 403)", async () => {
+  it("GET /me allows any authenticated user; unrelated users get null", async () => {
+    // A seller who never applied retrieves their own (empty) record,
+    // never anyone else's.
     const token = await tokenFor(users.seller);
-    const { status } = await req("GET", "/api/seller-applications/me", { token });
-    assert.equal(status, 403);
+    const { status, body } = await req("GET", "/api/seller-applications/me", {
+      token,
+    });
+    assert.equal(status, 200);
+    assert.equal(body.data, null);
+  });
+
+  it("GET /me rejects anonymous (401) and blocked (403) users", async () => {
+    const anon = await req("GET", "/api/seller-applications/me", {});
+    assert.equal(anon.status, 401);
+
+    const blockedToken = await tokenFor(users.blockedBuyer);
+    const blocked = await req("GET", "/api/seller-applications/me", {
+      token: blockedToken,
+    });
+    assert.equal(blocked.status, 403);
+    assert.match(blocked.body.message, /blocked/i);
   });
 });
 
@@ -440,6 +457,15 @@ describe("approval", () => {
       body: {},
     });
     assert.equal(asSeller.status, 403);
+
+    // The newly approved seller can still retrieve their own
+    // approved application after signing in again with seller claims.
+    const mine = await req("GET", "/api/seller-applications/me", {
+      token: freshSellerToken,
+    });
+    assert.equal(mine.status, 200);
+    assert.equal(mine.body.data.id, buyer1AppId);
+    assert.equal(mine.body.data.status, "approved");
   });
 
   it("approved applications cannot be re-reviewed (409)", async () => {

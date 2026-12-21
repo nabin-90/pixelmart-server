@@ -112,7 +112,7 @@ sellers. Admin/seller back-office views are unaffected.
 | --- | --- | --- |
 | `GET /api/auth/me` | Bearer JWT | any | Returns `{ id, role, status }` only |
 
-## Seller application routes (Bearer JWT + buyer role)
+## Seller application routes (submit: buyer role; read own: any authenticated user)
 
 Buyers apply to become sellers; admins review. Applications live in
 their own `seller_applications` collection with statuses
@@ -123,7 +123,7 @@ identity always comes from the verified token — never the body.
 | Route | Description |
 | --- | --- |
 | `POST /api/seller-applications` | Submit application (`201`). Body: optional `{ "applicationNote": "≤500 chars" }` only — extra fields → `400`. Sellers/admins → `403`, blocked buyers → `403`, duplicate pending → `409` |
-| `GET /api/seller-applications/me` | Own latest application, or `data: null` when none |
+| `GET /api/seller-applications/me` | Own latest application, or `data: null` when none. Any authenticated, non-blocked user (so approved sellers can retrieve their approved application after signing in again); always scoped to the caller |
 
 Application shape: `{ id, applicantId, status, applicationNote,
 rejectionReason, reviewedBy, reviewedAt, createdAt, updatedAt }`.
