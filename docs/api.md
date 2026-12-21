@@ -36,7 +36,8 @@ comes from the verified token — never from the request body.
 | `GET /api/products/featured` | Up to 6 approved products (top rated) |
 | `GET /api/products/trending` | Approved products by `totalSales` desc |
 | `GET /api/products/:id` | One approved product (`400` invalid id, `404` missing/unpublished) |
-| `GET /api/sellers/:id` | Public seller profile + their approved products (`400` invalid id, `404` missing or non-seller account) |
+| `GET /api/sellers/featured` | Up to 4 featured sellers (active sellers with ≥1 approved product, most approved products first; `[]` when none eligible) |
+| `GET /api/sellers/:id` | Public seller profile + their approved products (`400` invalid id, `404` missing, non-seller, or blocked account) |
 
 ### Product list query parameters (all combinable)
 
@@ -81,6 +82,29 @@ Only accounts whose role is `seller` are returned. Email, phone,
 account status, and all other user fields are never exposed.
 Products are filtered to `status: "approved"` (hence
 non-archived) for that seller. No authentication is required.
+
+### Featured sellers
+
+`GET /api/sellers/featured` returns `data` as an array of at most 4
+sellers, each with the same allowlisted shape as above
+(`id`, `name`, `image`, `bio`, `approvedProductCount`). Eligibility:
+accounts with `role: "seller"` **and** `status: "active"` that have
+at least one approved (non-archived) product. Results are sorted by
+`approvedProductCount` descending (newest relevant seller first on
+ties). Counts come from ordinary per-seller `countDocuments`
+queries — no aggregation, no pagination. When no seller is
+eligible, `data` is an empty array. The static `/featured` route is
+registered before `/:id`. Blocked sellers are never featured and
+their profile returns `404` (indistinguishable from a missing
+seller; status is never exposed).
+
+### Blocked sellers on public product surfaces
+
+Blocking a seller removes all public visibility: their approved
+products are excluded from `GET /api/products` (including search),
+`/api/products/featured`, `/api/products/trending`, and product
+detail (`404`), as well as from seller profiles and featured
+sellers. Admin/seller back-office views are unaffected.
 
 ## Authenticated identity
 
