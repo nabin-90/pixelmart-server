@@ -3,11 +3,13 @@ import express from "express";
 
 import { env } from "./config/env.js";
 import adminProductRoutes from "./routes/admin-product.routes.js";
+import adminSellerApplicationRoutes from "./routes/admin-seller-application.routes.js";
 import adminUserRoutes from "./routes/admin-user.routes.js";
 import authRoutes from "./routes/auth.routes.js";
 import categoryRoutes from "./routes/category.routes.js";
 import healthRoutes from "./routes/health.routes.js";
 import productRoutes from "./routes/product.routes.js";
+import sellerApplicationRoutes from "./routes/seller-application.routes.js";
 import sellerProfileRoutes from "./routes/seller-profile.routes.js";
 import sellerProductRoutes from "./routes/seller-product.routes.js";
 import errorHandler from "./middleware/error-handler.js";
@@ -42,6 +44,8 @@ app.use("/api/seller/products", sellerProductRoutes);
 app.use("/api/admin/products", adminProductRoutes);
 app.use("/api/admin/users", adminUserRoutes);
 app.use("/api/sellers", sellerProfileRoutes);
+app.use("/api/seller-applications", sellerApplicationRoutes);
+app.use("/api/admin/seller-applications", adminSellerApplicationRoutes);
 
 app.use(notFound);
 app.use(errorHandler);
