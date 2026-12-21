@@ -1,6 +1,7 @@
 import { ObjectId } from "mongodb";
 
 import { getDB } from "../config/db.js";
+import { USER_COLLECTION } from "./user.service.js";
 
 export const PRODUCTS_COLLECTION = "products";
 export const PRODUCT_STATUSES = ["pending", "approved", "rejected", "archived"];
@@ -514,6 +515,40 @@ export function getPublicSort(sortKey) {
   return PUBLIC_SORTS[sortKey] || PUBLIC_SORTS["recently-added"];
 }
 
+/**
+ * Ids (in the form stored on products) of blocked accounts. Public
+ * product surfaces must stop exposing a blocked seller's products
+ * entirely: blocking removes platform access, so their catalogue
+ * leaves the public marketplace too. Ordinary query, no aggregation.
+ */
+async function getBlockedSellerIds(db) {
+  const docs = await db
+    .collection(USER_COLLECTION)
+    .find({ status: "blocked" }, { projection: { _id: 1 } })
+    .toArray();
+  return docs.map((doc) => {
+    if (doc._id instanceof ObjectId) return doc._id;
+    const asString = String(doc._id);
+    return isValidObjectId(asString) ? new ObjectId(asString) : doc._id;
+  });
+}
+
+function excludeBlockedSellers(filter, blockedIds) {
+  if (blockedIds.length === 0) return filter;
+  return { ...filter, sellerId: { $nin: blockedIds } };
+}
+
+export async function isSellerBlocked(sellerId) {
+  const db = getDB();
+  const doc = await db
+    .collection(USER_COLLECTION)
+    .findOne(
+      { _id: sellerId },
+      { projection: { _id: 1, status: 1 } }
+    );
+  return doc?.status === "blocked";
+}
+
 export async function listPublicProducts({
   search,
   categoryId,
@@ -524,7 +559,7 @@ export async function listPublicProducts({
   sortKey,
 } = {}) {
   const db = getDB();
-  const filter = { status: "approved" };
+  let filter = { status: "approved" };
 
   if (search) {
     const pattern = new RegExp(escapeRegExp(search), "i");
@@ -551,6 +586,8 @@ export async function listPublicProducts({
     filter.fileType = fileType;
   }
 
+  filter = excludeBlockedSellers(filter, await getBlockedSellerIds(db));
+
   return db
     .collection(PRODUCTS_COLLECTION)
     .find(filter)
@@ -560,9 +597,13 @@ export async function listPublicProducts({
 
 export async function listFeaturedProducts() {
   const db = getDB();
+  const filter = excludeBlockedSellers(
+    { status: "approved" },
+    await getBlockedSellerIds(db)
+  );
   return db
     .collection(PRODUCTS_COLLECTION)
-    .find({ status: "approved" })
+    .find(filter)
     .sort({ averageRating: -1, totalSales: -1, createdAt: -1, _id: -1 })
     .limit(6)
     .toArray();
@@ -570,9 +611,13 @@ export async function listFeaturedProducts() {
 
 export async function listTrendingProducts() {
   const db = getDB();
+  const filter = excludeBlockedSellers(
+    { status: "approved" },
+    await getBlockedSellerIds(db)
+  );
   return db
     .collection(PRODUCTS_COLLECTION)
-    .find({ status: "approved" })
+    .find(filter)
     .sort({ totalSales: -1, averageRating: -1, createdAt: -1, _id: -1 })
     .toArray();
 }
@@ -586,6 +631,9 @@ export async function getPublicProductById(id) {
     .collection(PRODUCTS_COLLECTION)
     .findOne({ _id: new ObjectId(id) });
   if (!doc || doc.status !== "approved") {
+    throw httpError(404, "Product not found");
+  }
+  if (await isSellerBlocked(doc.sellerId)) {
     throw httpError(404, "Product not found");
   }
   return doc;
