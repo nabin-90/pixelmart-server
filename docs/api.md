@@ -131,6 +131,25 @@ Rejected applicants may submit a new application. Approval promotes
 the applicant to `seller` (existing buyer JWTs then mismatch the
 database role and get `401` until refreshed).
 
+## Cart routes (Bearer JWT + buyer role)
+
+One cart per buyer (`carts` collection, unique index on `buyerId`).
+Items store only product references — prices are never stored or
+trusted from the client. Every response re-resolves items against
+the live public availability rule (product `approved` **and** seller
+not blocked) and recomputes totals from server-owned `finalPrice`.
+
+| Route | Description |
+| --- | --- |
+| `GET /api/cart` | Own cart: `{ buyerId, items, totalAmount, itemCount, availableItemCount, updatedAt }`. Each item: `{ productId, addedAt, available, product }` where `product` is the public product serializer when available, else `null`. `totalAmount` sums available items only (cents-safe) |
+| `POST /api/cart/items` (`201`) | Add item. Body `{ "productId": "24-hex" }` only — extra fields (prices, seller/buyer ids) → `400`; malformed id → `400`; missing product → `404`; pending/archived/blocked-seller product → `409`; already in cart → `409` |
+| `DELETE /api/cart/items/:productId` | Remove own item; returns the updated resolved cart. Malformed id → `400`; item not in cart → `404` |
+
+Sellers and admins get `403`; anonymous `401`; blocked buyers `403`.
+Quantity is fixed at 1 per product (one license per buyer) — there is
+no quantity field. Checkout/orders are a later phase; nothing here
+marks anything paid.
+
 ## Seller routes (Bearer JWT + seller role)
 
 | Route | Description |
@@ -226,8 +245,10 @@ Unique errors never expose stack traces, tokens, or credentials.
 
 - No product file uploads or private storage — only `fileType` /
   `fileSize` metadata is collected; there are no download endpoints.
-- No pagination, reviews, cart/checkout, payments, commissions,
-  aggregation, indexing, or recommendations yet.
+- No pagination, reviews, checkout/orders, payments, commissions,
+  aggregation, indexing, or recommendations yet. (The buyer cart
+  above exists, but checkout and payment are later phases — nothing
+  is ever marked paid without a verified payment.)
 - `averageRating` / `totalSales` are server-owned counters (currently
   `0` until reviews/sales phases populate them) and cannot be set by
   clients.
