@@ -260,4 +260,4 @@ export async function unblockUser(actorId, targetId) {
   });
 }
 
-export { SERIALIZED_FIELDS, runGuardedMutation };
+export { SERIALIZED_FIELDS, runGuardedMutation, withMutationLock };

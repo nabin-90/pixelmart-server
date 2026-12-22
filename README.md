@@ -99,6 +99,8 @@ commit `.env`.
 | `BETTER_AUTH_URL` | Origin of the Next.js client hosting Better Auth; used as JWT issuer/audience and JWKS base |
 | `MONGODB_URI` | MongoDB connection string |
 | `MONGODB_DB_NAME` | Database name (must be the shared PixelMart database) |
+| `STRIPE_SECRET_KEY` | Optional Stripe test-mode secret key (`sk_test_…`); blank disables payment endpoints (503). Server-only |
+| `STRIPE_WEBHOOK_SECRET` | Optional Stripe webhook signing secret (`whsec_…`), used by the webhook phase. Server-only |
 
 ## Architecture overview
 

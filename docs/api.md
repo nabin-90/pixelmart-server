@@ -164,6 +164,7 @@ a later phase, and `totalSales` is not incremented here.
 | `POST /api/checkout` | Body `{ "idempotencyKey": "8–128 chars" }` only (extra fields → `400`). Revalidates every cart item (approved + seller active); recomputes prices and snapshots them into the order; creates the order and clears the cart atomically. Empty cart → `400`; any unavailable item → `409` with the cart unchanged. Success → `201` |
 | `GET /api/orders` | Own orders, newest first |
 | `GET /api/orders/:id` | Own order only (`404` for another buyer's order, `400` for malformed id) |
+| `POST /api/orders/:id/checkout-session` | Create or reuse a Stripe Checkout Session for an own `pending_payment` order and return `{ url, order }` for redirect. Paid orders return `url: null` with no Stripe call. Missing Stripe config → `503` |
 
 Idempotency: orders carry a unique `{buyerId, idempotencyKey}` index.
 Repeating a checkout with the same key — including concurrent
@@ -174,9 +175,19 @@ is a fresh `400`.
 Order shape: `{ id, buyerId, items: [{ productId, sellerId,
 sellerName, name, unitPrice, regularPrice, discountPrice }],
 totalAmount, status: "pending_payment", idempotencyKey, createdAt,
-updatedAt }`. Prices are snapshots at checkout time, so later seller
+updatedAt, payment }`. Prices are snapshots at checkout time, so later seller
 price edits never change a placed order. No payment secrets, secrets,
 or private product files are ever included.
+
+Checkout Sessions are built exclusively from those snapshots (USD,
+quantity 1 per item, order/buyer metadata), at most one open session
+per order is reused, and expired sessions are replaced with a new
+one (per-attempt Stripe idempotency keys; a unique partial index
+guards `payment.sessionId`). The serialized `payment` summary is
+`{ provider, sessionStatus, paidAt }` only — session and
+payment-intent ids are internal. Creating a session never marks an
+order paid; only a verified Stripe webhook (later phase) may do
+that.
 
 ## Seller routes (Bearer JWT + seller role)
 

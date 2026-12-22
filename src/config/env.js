@@ -102,6 +102,18 @@ if (mongodbDbName !== "pixelmart") {
 
 const nodeEnv = parseNodeEnv(process.env.NODE_ENV);
 
+// Optional Stripe test-mode configuration. Absent values disable
+// payment endpoints with 503s instead of failing server boot, so
+// the rest of the API (and the test suite) works unconfigured.
+// Values are read here only — never logged or exposed to clients.
+function optionalEnvValue(name) {
+  const value = process.env[name]?.trim();
+  return value ? value : null;
+}
+
+const stripeSecretKey = optionalEnvValue("STRIPE_SECRET_KEY");
+const stripeWebhookSecret = optionalEnvValue("STRIPE_WEBHOOK_SECRET");
+
 export const env = Object.freeze({
   betterAuthUrl: parseBetterAuthUrl(process.env.BETTER_AUTH_URL),
   port: parsePort(process.env.PORT),
@@ -110,4 +122,6 @@ export const env = Object.freeze({
   clientUrls: Object.freeze(parseClientUrls(process.env.CLIENT_URLS)),
   mongodbUri: process.env.MONGODB_URI.trim(),
   mongodbDbName,
+  stripeSecretKey,
+  stripeWebhookSecret,
 });

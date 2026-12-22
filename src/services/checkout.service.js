@@ -1,9 +1,14 @@
 import { ObjectId } from "mongodb";
 
 import { getDB } from "../config/db.js";
+import { env } from "../config/env.js";
 import { CARTS_COLLECTION, findAvailableProduct } from "./cart.service.js";
 import { isValidObjectId } from "./product.service.js";
-import { runGuardedMutation } from "./user-management.service.js";
+import { getStripeClient } from "./stripe.service.js";
+import {
+  runGuardedMutation,
+  withMutationLock,
+} from "./user-management.service.js";
 
 // Checkout & buyer orders. Checkout converts the buyer's cart into
 // an order priced exclusively from current server product data
@@ -15,7 +20,7 @@ import { runGuardedMutation } from "./user-management.service.js";
 // order instead of creating a second one.
 
 export const ORDERS_COLLECTION = "orders";
-export const ORDER_STATUSES = ["pending_payment"];
+export const ORDER_STATUSES = ["pending_payment", "paid"];
 
 const IDEMPOTENCY_KEY_MIN_LENGTH = 8;
 const IDEMPOTENCY_KEY_MAX_LENGTH = 128;
@@ -49,6 +54,16 @@ export function serializeOrder(doc) {
     })),
     totalAmount: doc.totalAmount,
     status: doc.status,
+    // Safe payment summary only: provider/session state/paid time.
+    // Session and payment-intent ids are internal bookkeeping and
+    // are never serialized to clients.
+    payment: doc.payment
+      ? {
+          provider: doc.payment.provider ?? "stripe",
+          sessionStatus: doc.payment.sessionStatus ?? null,
+          paidAt: toIsoString(doc.payment.paidAt),
+        }
+      : null,
     idempotencyKey: doc.idempotencyKey,
     createdAt: toIsoString(doc.createdAt),
     updatedAt: toIsoString(doc.updatedAt),
@@ -61,16 +76,27 @@ let indexPromise = null;
 
 async function ensureIndexes() {
   if (!indexPromise) {
-    indexPromise = getDB()
-      .collection(ORDERS_COLLECTION)
-      .createIndex(
+    const collection = getDB().collection(ORDERS_COLLECTION);
+    indexPromise = Promise.all([
+      collection.createIndex(
         { buyerId: 1, idempotencyKey: 1 },
         { unique: true, name: "orders_buyer_idempotency_uidx" }
-      )
-      .catch((err) => {
-        indexPromise = null;
-        throw err;
-      });
+      ),
+      // At most one order may reference a given Stripe session.
+      collection.createIndex(
+        { "payment.sessionId": 1 },
+        {
+          unique: true,
+          name: "orders_payment_session_uidx",
+          partialFilterExpression: {
+            "payment.sessionId": { $type: "string" },
+          },
+        }
+      ),
+    ]).catch((err) => {
+      indexPromise = null;
+      throw err;
+    });
   }
   return indexPromise;
 }
@@ -244,4 +270,128 @@ export async function getMyOrder(actorId, id) {
     throw httpError(404, "Order not found");
   }
   return serializeOrder(doc);
+}
+
+// ---------- Stripe Checkout Sessions ----------
+
+/**
+ * Create (or reuse) a Stripe Checkout Session for the buyer's own
+ * pending_payment order, priced exclusively from the order's
+ * server-side snapshots. The shared mutation lock serializes
+ * concurrent creation in-process; the Stripe call itself happens
+ * outside any MongoDB transaction (no transaction is held open
+ * across the network call), and a per-attempt Stripe idempotency
+ * key protects cross-process retries. Marks nothing paid — only a
+ * verified webhook may do that (later phase).
+ */
+export async function createCheckoutSession(actorId, id) {
+  const stripe = getStripeClient();
+  if (!stripe) {
+    throw httpError(503, "Payments are not configured");
+  }
+  if (!isValidObjectId(id)) {
+    throw httpError(400, "Invalid order id");
+  }
+
+  await ensureIndexes();
+
+  const buyerObjectId = new ObjectId(actorId);
+  const orderObjectId = new ObjectId(id);
+  const clientOrigin = env.clientUrls[0];
+
+  return withMutationLock(async () => {
+    const db = getDB();
+    const order = await db.collection(ORDERS_COLLECTION).findOne({
+      _id: orderObjectId,
+      buyerId: buyerObjectId,
+    });
+    if (!order) {
+      throw httpError(404, "Order not found");
+    }
+
+    if (order.status === "paid") {
+      return { order: serializeOrder(order), url: null, paid: true };
+    }
+
+    const existingSessionId = order.payment?.sessionId;
+    if (existingSessionId && order.payment?.sessionStatus === "open") {
+      try {
+        const existing = await stripe.checkout.sessions.retrieve(
+          existingSessionId
+        );
+        if (existing.status === "open") {
+          return {
+            order: serializeOrder(order),
+            url: existing.url,
+            paid: false,
+          };
+        }
+      } catch {
+        // Stale/unknown session id: fall through and create a new one.
+      }
+    }
+
+    const attempt = (order.payment?.attemptCount || 0) + 1;
+    let session;
+    try {
+      session = await stripe.checkout.sessions.create(
+        {
+          mode: "payment",
+          success_url: `${clientOrigin}/dashboard/buyer/orders/${order._id}/success?session_id={CHECKOUT_SESSION_ID}`,
+          cancel_url: `${clientOrigin}/dashboard/buyer/orders/${order._id}/cancel`,
+          line_items: order.items.map((item) => ({
+            quantity: 1,
+            price_data: {
+              currency: "usd",
+              unit_amount: Math.round(item.unitPrice * 100),
+              product_data: { name: item.name },
+            },
+          })),
+          metadata: {
+            orderId: String(order._id),
+            buyerId: String(order.buyerId),
+          },
+          payment_intent_data: {
+            metadata: {
+              orderId: String(order._id),
+              buyerId: String(order.buyerId),
+            },
+          },
+        },
+        {
+          idempotencyKey: `order-${order._id}-session-${attempt}`,
+        }
+      );
+    } catch {
+      throw httpError(502, "Payment provider unavailable");
+    }
+
+    const now = new Date();
+    await db.collection(ORDERS_COLLECTION).updateOne(
+      { _id: order._id, buyerId: buyerObjectId },
+      {
+        $set: {
+          payment: {
+            provider: "stripe",
+            sessionId: session.id,
+            sessionStatus: session.status || "open",
+            paymentIntentId: order.payment?.paymentIntentId ?? null,
+            paidAt: order.payment?.paidAt ?? null,
+            attemptCount: attempt,
+          },
+          updatedAt: now,
+        },
+      }
+    );
+
+    const updated = await db
+      .collection(ORDERS_COLLECTION)
+      .findOne({ _id: order._id, buyerId: buyerObjectId });
+
+    return {
+      order: serializeOrder(updated || order),
+      url: session.url,
+      paid: false,
+    };
+  });
 }

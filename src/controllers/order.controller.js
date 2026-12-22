@@ -20,6 +20,24 @@ export async function createCheckout(req, res, next) {
   }
 }
 
+export async function createCheckoutSession(req, res, next) {
+  try {
+    const result = await checkout.createCheckoutSession(
+      req.user.id,
+      req.params.id
+    );
+    res.status(200).json({
+      success: true,
+      message: result.paid
+        ? "Order is already paid"
+        : "Checkout session created successfully",
+      data: { url: result.url, order: result.order },
+    });
+  } catch (err) {
+    next(err);
+  }
+}
+
 export async function listMyOrders(req, res, next) {
   try {
     const orders = await checkout.listMyOrders(req.user.id);
