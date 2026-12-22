@@ -1,4 +1,8 @@
 import * as checkout from "../services/checkout.service.js";
+import {
+  openStoredFileStream,
+  sanitizeOriginalName,
+} from "../services/product-file.service.js";
 
 // Thin checkout/order controllers. Buyer identity comes only from
 // req.user (verified token + database record); prices are always
@@ -47,6 +51,52 @@ export async function listMyOrders(req, res, next) {
       data: orders,
     });
   } catch (err) {
+    next(err);
+  }
+}
+
+export async function downloadOrderItem(req, res, next) {
+  let stream = null;
+  try {
+    const resolved = await checkout.resolvePaidOrderDownload(
+      req.user.id,
+      req.params.orderId,
+      req.params.productId
+    );
+
+    stream = openStoredFileStream(resolved.digitalFile.fileId);
+
+    const safeFilename = sanitizeOriginalName(
+      resolved.digitalFile.originalName || "download"
+    ).replace(/["\\]/g, "");
+    res.setHeader(
+      "Content-Type",
+      resolved.digitalFile.mimeType ||
+        resolved.storedFile.contentType ||
+        "application/octet-stream"
+    );
+    res.setHeader(
+      "Content-Disposition",
+      `attachment; filename="${safeFilename}"`
+    );
+    res.setHeader("Content-Length", resolved.storedFile.length);
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    res.setHeader("Cache-Control", "private, no-store");
+
+    stream.on("error", (err) => {
+      if (!res.headersSent) {
+        next(err);
+      } else {
+        res.destroy(err);
+      }
+    });
+    res.on("close", () => {
+      if (stream && !stream.destroyed) stream.destroy();
+    });
+
+    stream.pipe(res);
+  } catch (err) {
+    if (stream && !stream.destroyed) stream.destroy();
     next(err);
   }
 }

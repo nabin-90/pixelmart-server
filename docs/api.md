@@ -166,6 +166,7 @@ not incremented here.
 | `GET /api/orders` | Own orders, newest first |
 | `GET /api/orders/:id` | Own order only (`404` for another buyer's order, `400` for malformed id) |
 | `POST /api/orders/:id/checkout-session` | Create or reuse a Stripe Checkout Session for an own `pending_payment` order and return `{ url, order }` for redirect. Paid orders return `url: null` with no Stripe call. Missing Stripe config → `503` |
+| `GET /api/orders/:orderId/download/:productId` | Stream a purchased product's private GridFS file. Buyer-only; requires the caller's own order to be `paid` and to contain the product. Streams bytes with stored content type, attachment filename, `nosniff`, and `private, no-store` caching — never a public URL. Archived products remain downloadable from paid orders |
 
 Idempotency: orders carry a unique `{buyerId, idempotencyKey}` index.
 Repeating a checkout with the same key — including concurrent
@@ -315,8 +316,8 @@ Unique errors never expose stack traces, tokens, or credentials.
 
 - Digital files upload to private GridFS storage (see Seller
   routes), approval requires an uploaded file, but there are no
-  download endpoints yet.
-- No pagination, reviews, payments, downloads, commissions,
+  download endpoint above streams paid buyers' files.
+- No pagination, reviews, payments, commissions,
   aggregation, indexing, or recommendations yet. (Cart, checkout,
   and orders exist above, but orders stay `pending_payment` —
   nothing is ever marked paid without a verified payment, and no

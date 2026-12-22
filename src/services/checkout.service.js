@@ -3,7 +3,11 @@ import { ObjectId } from "mongodb";
 import { getDB } from "../config/db.js";
 import { env } from "../config/env.js";
 import { CARTS_COLLECTION, findAvailableProduct } from "./cart.service.js";
-import { isValidObjectId } from "./product.service.js";
+import {
+  PRODUCTS_COLLECTION,
+  isValidObjectId,
+} from "./product.service.js";
+import { getStoredFile } from "./product-file.service.js";
 import { getStripeClient } from "./stripe.service.js";
 import {
   runGuardedMutation,
@@ -271,6 +275,58 @@ export async function getMyOrder(actorId, id) {
     throw httpError(404, "Order not found");
   }
   return serializeOrder(doc);
+}
+
+// ---------- Paid-order digital downloads ----------
+
+/**
+ * Resolve everything needed to stream a purchased product file.
+ * Entitlement comes only from the caller's own paid order snapshot
+ * — client-supplied ids are used solely as lookup keys scoped to
+ * req.user.id. A product later archived (or returned to pending by
+ * an edit) remains downloadable for its paid buyers; only the
+ * paid order + private file existence gate access.
+ */
+export async function resolvePaidOrderDownload(actorId, orderId, productId) {
+  if (!isValidObjectId(orderId)) {
+    throw httpError(400, "Invalid order id");
+  }
+  if (!isValidObjectId(productId)) {
+    throw httpError(400, "Invalid product id");
+  }
+
+  const db = getDB();
+  const order = await db.collection(ORDERS_COLLECTION).findOne({
+    _id: new ObjectId(orderId),
+    buyerId: new ObjectId(actorId),
+  });
+  if (!order) {
+    throw httpError(404, "Order not found");
+  }
+  if (order.status !== "paid") {
+    throw httpError(403, "Order is not paid");
+  }
+
+  const item = (order.items || []).find(
+    (entry) => String(entry.productId) === String(productId)
+  );
+  if (!item) {
+    throw httpError(404, "Item not found in this order");
+  }
+
+  const product = await db
+    .collection(PRODUCTS_COLLECTION)
+    .findOne({ _id: new ObjectId(productId) });
+  if (!product?.digitalFile?.fileId) {
+    throw httpError(404, "Digital file not available for this product");
+  }
+
+  const storedFile = await getStoredFile(product.digitalFile.fileId);
+  if (!storedFile) {
+    throw httpError(404, "Digital file not available for this product");
+  }
+
+  return { order, item, product, digitalFile: product.digitalFile, storedFile };
 }
 
 // ---------- Stripe Checkout Sessions ----------

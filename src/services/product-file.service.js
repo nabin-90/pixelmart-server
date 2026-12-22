@@ -192,6 +192,15 @@ export async function getStoredFile(fileId) {
   return getBucket().find({ _id: new ObjectId(fileId) }).next();
 }
 
+/**
+ * Open a read stream over a stored GridFS file. Callers stream it
+ * straight to the HTTP response — the file is never loaded fully
+ * into memory and no public URL is ever minted.
+ */
+export function openStoredFileStream(fileId) {
+  return getBucket().openDownloadStream(new ObjectId(fileId));
+}
+
 // ---------- Attach orchestration ----------
 
 /**
