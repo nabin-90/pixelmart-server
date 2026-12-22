@@ -156,8 +156,9 @@ marks anything paid.
 
 Checkout converts the buyer's cart into an order in one transaction,
 priced exclusively from current server product data. Orders are
-created as `pending_payment` — **never `paid`**; verified payment is
-a later phase, and `totalSales` is not incremented here.
+created as `pending_payment` — **never `paid` at creation**; only
+the verified webhook below may mark them paid, and `totalSales` is
+not incremented here.
 
 | Route | Description |
 | --- | --- |
@@ -186,8 +187,24 @@ one (per-attempt Stripe idempotency keys; a unique partial index
 guards `payment.sessionId`). The serialized `payment` summary is
 `{ provider, sessionStatus, paidAt }` only — session and
 payment-intent ids are internal. Creating a session never marks an
-order paid; only a verified Stripe webhook (later phase) may do
-that.
+order paid; only a verified Stripe webhook may do that. Orders
+become `paid` only through the verified Stripe webhook below —
+never through browser redirects.
+
+| Route | Description |
+| --- | --- |
+| `POST /api/stripe/webhook` | Stripe webhook (no JWT; signature-verified over the raw body with `STRIPE_WEBHOOK_SECRET`). Invalid/missing signature → `400`; handled/duplicate/ignored events → `200 {received:true}`; processing/database failures → `500` so Stripe retries. Every event id is recorded once in `payment_events` in the same transaction as any order update |
+
+Handled events: `checkout.session.completed` marks the order `paid`
+only when the session matches the currently stored session, holds
+`mode:"payment"`, `currency:"usd"`, `amount_total` equal to the order
+snapshot total in cents, `metadata.buyerId` matching the order buyer,
+and `payment_status:"paid"` (recording the payment intent and
+`paidAt`). Unpaid completions, `checkout.session.expired`, and
+`payment_intent.payment_failed` / `checkout.session.async_payment_failed`
+record session/error state (sanitized `lastPaymentError`) and leave
+the order `pending_payment`; stale-session events never modify the
+current session, and `paid` is terminal.
 
 ## Seller routes (Bearer JWT + seller role)
 

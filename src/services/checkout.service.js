@@ -62,6 +62,7 @@ export function serializeOrder(doc) {
           provider: doc.payment.provider ?? "stripe",
           sessionStatus: doc.payment.sessionStatus ?? null,
           paidAt: toIsoString(doc.payment.paidAt),
+          lastPaymentError: doc.payment.lastPaymentError ?? null,
         }
       : null,
     idempotencyKey: doc.idempotencyKey,

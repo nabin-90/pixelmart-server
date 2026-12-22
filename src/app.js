@@ -15,6 +15,7 @@ import productRoutes from "./routes/product.routes.js";
 import sellerApplicationRoutes from "./routes/seller-application.routes.js";
 import sellerProfileRoutes from "./routes/seller-profile.routes.js";
 import sellerProductRoutes from "./routes/seller-product.routes.js";
+import stripeWebhookRoutes from "./routes/stripe-webhook.routes.js";
 import errorHandler from "./middleware/error-handler.js";
 import notFound from "./middleware/not-found.js";
 
@@ -35,6 +36,10 @@ app.use(
     credentials: true,
   })
 );
+
+// Webhook first: signature verification needs the raw body bytes,
+// before the global JSON parser consumes the request.
+app.use("/api/stripe", stripeWebhookRoutes);
 
 app.use(express.json({ limit: "100kb" }));
 app.use(express.urlencoded({ extended: true, limit: "100kb" }));

@@ -335,6 +335,7 @@ describe("session creation from snapshots", () => {
     assert.ok(body.data.url.startsWith("https://checkout.stripe.com/pay/"));
     assert.equal(body.data.order.status, "pending_payment");
     assert.deepEqual(Object.keys(body.data.order.payment).sort(), [
+      "lastPaymentError",
       "paidAt",
       "provider",
       "sessionStatus",
