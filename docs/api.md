@@ -122,11 +122,13 @@ identity always comes from the verified token — never the body.
 
 | Route | Description |
 | --- | --- |
-| `POST /api/seller-applications` | Submit application (`201`). Body: optional `{ "applicationNote": "≤500 chars" }` only — extra fields → `400`. Sellers/admins → `403`, blocked buyers → `403`, duplicate pending → `409` |
+| `POST /api/seller-applications` | Submit application (`201`). Required: `{ "storeName": "≤120 chars", "storeDescription": "≤500 chars" }`; optional `applicationNote` (≤500). Extra fields → `400`. Sellers/admins → `403`, blocked buyers → `403`, duplicate pending → `409` |
 | `GET /api/seller-applications/me` | Own latest application, or `data: null` when none. Any authenticated, non-blocked user (so approved sellers can retrieve their approved application after signing in again); always scoped to the caller |
 
-Application shape: `{ id, applicantId, status, applicationNote,
-rejectionReason, reviewedBy, reviewedAt, createdAt, updatedAt }`.
+Application shape: `{ id, applicantId, status, storeName,
+storeDescription, applicationNote, rejectionReason, reviewedBy,
+reviewedAt, createdAt, updatedAt }` (legacy records submitted before
+store fields existed serialize them as `null`).
 Rejected applicants may submit a new application. Approval promotes
 the applicant to `seller` (existing buyer JWTs then mismatch the
 database role and get `401` until refreshed).

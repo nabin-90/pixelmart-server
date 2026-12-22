@@ -38,6 +38,11 @@ let buyer2AppId;
 let buyer2SecondAppId;
 let buyer4AppId;
 
+const validStoreFields = {
+  storeName: "Pixel UI Kits",
+  storeDescription: "Handmade UI kits and website templates.",
+};
+
 async function tokenFor(user, { role = user.role, expiresIn = "10m" } = {}) {
   const id = String(user._id);
   return new SignJWT({ id, role })
@@ -159,10 +164,19 @@ describe("buyer submission", () => {
     const token = await tokenFor(users.buyer1);
     const { status, body } = await req("POST", "/api/seller-applications", {
       token,
-      body: { applicationNote: "  I make UI kits.  " },
+      body: {
+        storeName: "  Pixel UI Kits  ",
+        storeDescription: "  Handmade UI kits and website templates.  ",
+        applicationNote: "  I make UI kits.  ",
+      },
     });
     assert.equal(status, 201);
     assert.equal(body.data.status, "pending");
+    assert.equal(body.data.storeName, "Pixel UI Kits");
+    assert.equal(
+      body.data.storeDescription,
+      "Handmade UI kits and website templates."
+    );
     assert.equal(body.data.applicationNote, "I make UI kits.");
     assert.equal(body.data.applicantId, String(users.buyer1._id));
     assert.equal(body.data.rejectionReason, null);
@@ -175,7 +189,7 @@ describe("buyer submission", () => {
     const token = await tokenFor(users.buyer1);
     const { status } = await req("POST", "/api/seller-applications", {
       token,
-      body: {},
+      body: { ...validStoreFields },
     });
     assert.equal(status, 409);
   });
@@ -183,8 +197,14 @@ describe("buyer submission", () => {
   it("concurrent duplicate submissions produce exactly one 201 and one 409", async () => {
     const token = await tokenFor(users.buyer2);
     const results = await Promise.all([
-      req("POST", "/api/seller-applications", { token, body: {} }),
-      req("POST", "/api/seller-applications", { token, body: {} }),
+      req("POST", "/api/seller-applications", {
+        token,
+        body: { ...validStoreFields },
+      }),
+      req("POST", "/api/seller-applications", {
+        token,
+        body: { ...validStoreFields },
+      }),
     ]);
     const statuses = results.map((r) => r.status).sort();
     assert.deepEqual(statuses, [201, 409]);
@@ -194,17 +214,39 @@ describe("buyer submission", () => {
   it("extra/untrusted fields and invalid notes return 400", async () => {
     const token = await tokenFor(users.buyer2);
     for (const body of [
-      { role: "seller" },
-      { status: "approved" },
-      { applicantId: String(users.admin._id) },
-      { applicationNote: 42 },
-      { applicationNote: "x".repeat(501) },
+      { ...validStoreFields, role: "seller" },
+      { ...validStoreFields, status: "approved" },
+      { ...validStoreFields, applicantId: String(users.admin._id) },
+      { ...validStoreFields, applicationNote: 42 },
+      { ...validStoreFields, applicationNote: "x".repeat(501) },
     ]) {
       const { status } = await req("POST", "/api/seller-applications", {
         token,
         body,
       });
       assert.equal(status, 400, JSON.stringify(body).slice(0, 60));
+    }
+  });
+
+  it("missing or invalid store fields return 400", async () => {
+    const token = await tokenFor(users.buyer2);
+    for (const body of [
+      {},
+      { applicationNote: "note only" },
+      { storeName: "Only Name" },
+      { storeDescription: "Only description" },
+      { storeName: "   ", storeDescription: "Description" },
+      { storeName: "Shop", storeDescription: "   " },
+      { storeName: "x".repeat(121), storeDescription: "Description" },
+      { storeName: "Shop", storeDescription: "x".repeat(501) },
+      { storeName: 42, storeDescription: "Description" },
+      { storeName: "Shop", storeDescription: 42 },
+    ]) {
+      const { status } = await req("POST", "/api/seller-applications", {
+        token,
+        body,
+      });
+      assert.equal(status, 400, JSON.stringify(body).slice(0, 70));
     }
   });
 
@@ -229,7 +271,7 @@ describe("buyer submission", () => {
     const token = await tokenFor(users.blockedBuyer);
     const { status, body } = await req("POST", "/api/seller-applications", {
       token,
-      body: {},
+      body: { ...validStoreFields },
     });
     assert.equal(status, 403);
     assert.match(body.message, /blocked/i);
@@ -408,9 +450,10 @@ describe("rejection and reapplication", () => {
 
     const again = await req("POST", "/api/seller-applications", {
       token,
-      body: { applicationNote: "Second attempt" },
+      body: { ...validStoreFields, applicationNote: "Second attempt" },
     });
     assert.equal(again.status, 201);
+    assert.equal(again.body.data.storeName, validStoreFields.storeName);
     assert.equal(again.body.data.status, "pending");
     assert.notEqual(again.body.data.id, buyer2AppId);
     buyer2SecondAppId = again.body.data.id;
@@ -507,7 +550,7 @@ describe("approval", () => {
     const buyer4Token = await tokenFor(users.buyer4);
     const submitted = await req("POST", "/api/seller-applications", {
       token: buyer4Token,
-      body: {},
+      body: { ...validStoreFields },
     });
     assert.equal(submitted.status, 201);
     buyer4AppId = submitted.body.data.id;
@@ -536,5 +579,43 @@ describe("approval", () => {
     const doc = await userDoc(users.buyer4);
     assert.equal(doc.role, "buyer");
     assert.equal(doc.status, "blocked");
+  });
+});
+
+describe("legacy records without store fields", () => {
+  it("serialize missing store fields as null for buyer and admin", async () => {
+    // buyer3 has not applied in this suite until now.
+    const now = new Date();
+    const inserted = await db.collection("seller_applications").insertOne({
+      applicantId: users.buyer3._id,
+      status: "rejected",
+      applicationNote: "legacy note",
+      rejectionReason: "legacy reason",
+      reviewedBy: null,
+      reviewedAt: null,
+      createdAt: now,
+      updatedAt: now,
+    });
+    const legacyId = String(inserted.insertedId);
+
+    const buyerToken = await tokenFor(users.buyer3);
+    const mine = await req("GET", "/api/seller-applications/me", {
+      token: buyerToken,
+    });
+    assert.equal(mine.status, 200);
+    assert.equal(mine.body.data.id, legacyId);
+    assert.equal(mine.body.data.storeName, null);
+    assert.equal(mine.body.data.storeDescription, null);
+    assert.equal(mine.body.data.applicationNote, "legacy note");
+
+    const adminToken = await tokenFor(users.admin);
+    const detail = await req(
+      "GET",
+      `/api/admin/seller-applications/${legacyId}`,
+      { token: adminToken }
+    );
+    assert.equal(detail.status, 200);
+    assert.equal(detail.body.data.storeName, null);
+    assert.equal(detail.body.data.storeDescription, null);
   });
 });

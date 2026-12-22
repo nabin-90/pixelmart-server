@@ -15,6 +15,8 @@ export const SELLER_APPLICATIONS_COLLECTION = "seller_applications";
 export const APPLICATION_STATUSES = ["pending", "approved", "rejected"];
 
 const NOTE_MAX_LENGTH = 500;
+const STORE_NAME_MAX_LENGTH = 120;
+const STORE_DESCRIPTION_MAX_LENGTH = 500;
 const REASON_MAX_LENGTH = 1000;
 
 function httpError(statusCode, message) {
@@ -36,6 +38,10 @@ export function serializeApplication(doc) {
     id: String(doc._id),
     applicantId: String(doc.applicantId),
     status: doc.status,
+    // Legacy records submitted before these fields existed simply
+    // serialize as null.
+    storeName: doc.storeName ?? null,
+    storeDescription: doc.storeDescription ?? null,
     applicationNote: doc.applicationNote ?? null,
     rejectionReason: doc.rejectionReason ?? null,
     reviewedBy: doc.reviewedBy ? String(doc.reviewedBy) : null,
@@ -106,8 +112,26 @@ function assertPlainObject(body, { allowEmpty = false } = {}) {
 function assertOnlyFields(body, allowedFields) {
   const extra = Object.keys(body).filter((key) => !allowedFields.includes(key));
   if (extra.length > 0) {
-    throw httpError(400, "Only applicationNote may be updated");
+    throw httpError(400, `Only ${allowedFields.join(", ")} may be updated`);
   }
+}
+
+function validateRequiredText(body, field, maxLength) {
+  const value = body[field];
+  if (value === undefined || value === null) {
+    throw httpError(400, `${field} is required`);
+  }
+  if (typeof value !== "string") {
+    throw httpError(400, `${field} must be a string`);
+  }
+  const trimmed = value.trim();
+  if (trimmed === "") {
+    throw httpError(400, `${field} is required`);
+  }
+  if (trimmed.length > maxLength) {
+    throw httpError(400, `${field} must be at most ${maxLength} characters`);
+  }
+  return trimmed;
 }
 
 function validateApplicationNote(body) {
@@ -174,7 +198,21 @@ function isDuplicatePendingError(err) {
 
 export async function submitApplication(actorId, body) {
   const parsed = assertPlainObject(body, { allowEmpty: true });
-  assertOnlyFields(parsed, ["applicationNote"]);
+  assertOnlyFields(parsed, [
+    "storeName",
+    "storeDescription",
+    "applicationNote",
+  ]);
+  const storeName = validateRequiredText(
+    parsed,
+    "storeName",
+    STORE_NAME_MAX_LENGTH
+  );
+  const storeDescription = validateRequiredText(
+    parsed,
+    "storeDescription",
+    STORE_DESCRIPTION_MAX_LENGTH
+  );
   const applicationNote = validateApplicationNote(parsed);
 
   await ensureIndexes();
@@ -209,6 +247,8 @@ export async function submitApplication(actorId, body) {
     const doc = {
       applicantId: applicantObjectId,
       status: "pending",
+      storeName,
+      storeDescription,
       applicationNote,
       rejectionReason: null,
       reviewedBy: null,
