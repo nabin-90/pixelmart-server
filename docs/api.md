@@ -215,6 +215,20 @@ current session, and `paid` is terminal.
 | `GET /api/seller/products/:id` | Own product (`403` if not owner, `404` if missing, `400` if id malformed) |
 | `PATCH /api/seller/products/:id` | Update own product; any change resets status to `pending` and clears the rejection reason |
 | `DELETE /api/seller/products/:id` | Archive own product (soft delete; never publicly visible) |
+| `POST /api/seller/products/:id/file` | Upload/replace the product's private digital file (multipart, single `file` field, ≤100 MB). Only the owning seller. See below |
+
+Digital files are stored privately in MongoDB GridFS
+(`product_files` bucket) — never exposed through public URLs.
+Allowed extensions/MIME/signatures are server-validated
+(`zip`, `epub`, `pdf`, `png`, `jpg/jpeg`, `gif`, `webp`, `txt`,
+`mp4`); mismatches and oversized files are rejected (`400`/`413`).
+On success the product's `digitalFile` metadata is saved (the
+GridFS id itself is **never serialized** — seller/admin responses
+carry only `{originalName, mimeType, sizeBytes, uploadedAt}`, public
+responses only `hasDigitalFile: boolean`), legacy `fileType`/`fileSize`
+are synchronized from the uploaded file, and the product returns to
+`pending` (replacement deletes the previous file after the swap;
+storage/DB failures compensate by deleting the new file).
 
 Create/update body (server-controlled fields `sellerId`, `slug`,
 `status`, `finalPrice`, `averageRating`, `totalSales`,
@@ -246,7 +260,7 @@ Create/update body (server-controlled fields `sellerId`, `slug`,
 | Route | Description |
 | --- | --- |
 | `GET /api/admin/products?status=` | All products, optional status filter (`pending\|approved\|rejected\|archived`) |
-| `PATCH /api/admin/products/:id/approve` | Approve a pending product (`409` if not pending) |
+| `PATCH /api/admin/products/:id/approve` | Approve a pending product (`409` if not pending, or if no digital file has been uploaded yet) |
 | `PATCH /api/admin/products/:id/reject` | Body `{ "reason": "..." }` required; stores `rejectionReason` |
 | `PATCH /api/admin/products/:id/archive` | Archive a product (idempotent) |
 | `DELETE /api/admin/products/:id` | Archive (safe delete; record retained) |
@@ -299,8 +313,9 @@ Unique errors never expose stack traces, tokens, or credentials.
 
 ## Limitations (by design, later phases)
 
-- No product file uploads or private storage — only `fileType` /
-  `fileSize` metadata is collected; there are no download endpoints.
+- Digital files upload to private GridFS storage (see Seller
+  routes), approval requires an uploaded file, but there are no
+  download endpoints yet.
 - No pagination, reviews, payments, downloads, commissions,
   aggregation, indexing, or recommendations yet. (Cart, checkout,
   and orders exist above, but orders stay `pending_payment` —

@@ -1,5 +1,8 @@
+import { unlink } from "node:fs/promises";
+
 import * as categoryService from "../services/category.service.js";
 import * as products from "../services/product.service.js";
+import * as productFiles from "../services/product-file.service.js";
 
 function httpError(statusCode, message) {
   const err = new Error(message);
@@ -85,6 +88,33 @@ export async function updateSellerProduct(req, res, next) {
     });
   } catch (err) {
     next(err);
+  }
+}
+
+export async function uploadSellerProductFile(req, res, next) {
+  const file = req.file;
+  try {
+    if (!file) {
+      throw httpError(400, "A file is required");
+    }
+    const product = await products.getProductById(req.params.id);
+    const updated = await productFiles.attachDigitalFile(product, {
+      tempPath: file.path,
+      originalName: file.originalname,
+      mimeType: file.mimetype,
+      sizeBytes: file.size,
+    });
+    res.status(200).json({
+      success: true,
+      message: "Digital file uploaded successfully",
+      data: products.serializeProduct(updated),
+    });
+  } catch (err) {
+    next(err);
+  } finally {
+    if (file?.path) {
+      await unlink(file.path).catch(() => {});
+    }
   }
 }
 

@@ -57,6 +57,26 @@ async function req(method, path, { token, body } = {}) {
   return { status: res.status, body: data };
 }
 
+// Approval now requires an uploaded digital file (Phase 13B);
+// attach a placeholder file record directly in MongoDB for
+// fixtures whose subject is not the approval gate itself.
+async function attachFakeDigitalFile(productId) {
+  await db.collection("products").updateOne(
+    { _id: new ObjectId(productId) },
+    {
+      $set: {
+        digitalFile: {
+          fileId: new ObjectId(),
+          originalName: "test-file.zip",
+          mimeType: "application/zip",
+          sizeBytes: 1024,
+          uploadedAt: new Date(),
+        },
+      },
+    }
+  );
+}
+
 function validProduct(overrides = {}) {
   return {
     name: "Alpha UI Kit Pro",
@@ -218,6 +238,7 @@ describe("seller product CRUD + validation", () => {
     assert.equal(p.finalPrice, 60);
     assert.equal(p.regularPrice, 100);
     assert.equal(p.discountPrice, 60);
+    await attachFakeDigitalFile(p.id);
     assert.equal(p.slug, "alpha-ui-kit-pro");
     assert.equal(p.categoryName, "UI Kits");
     assert.equal(p.categoryId, String(categories.uiKits._id));
@@ -309,6 +330,7 @@ describe("admin review flow", () => {
     });
     assert.equal(created.status, 201, JSON.stringify(created.body));
     productIds.B = created.body.data.id;
+    await attachFakeDigitalFile(productIds.B);
     assert.equal(created.body.data.categoryName, "Ebooks");
 
     const adminToken = await tokenFor(users.admin);
@@ -428,6 +450,8 @@ describe("public fixtures + archive/delete", () => {
     });
     assert.equal(d.status, 201, JSON.stringify(d.body));
     productIds.D = d.body.data.id;
+    await attachFakeDigitalFile(productIds.C);
+    await attachFakeDigitalFile(productIds.D);
 
     for (const id of [productIds.C, productIds.D]) {
       const approved = await req("PATCH", `/api/admin/products/${id}/approve`, { token: adminToken, body: {} });
@@ -453,37 +477,54 @@ describe("public fixtures + archive/delete", () => {
 describe("public product API", () => {
   const slugsOf = (data) => data.map((p) => p.slug);
 
+  // NOTE: the shared test database may contain approved products
+  // from outside this suite (e.g. manually created fixtures), so
+  // public-list assertions are fixture-relative (inclusion,
+  // exclusion, relative order) rather than exact-list equality.
+  const FIXTURE_SLUGS = ["alpha-ui-kit-pro", "beta-ebook-guide", "gamma-code-starter"];
+  const assertSlugsInOrder = (actual, expectedInOrder) => {
+    const indices = expectedInOrder.map((slug) => actual.indexOf(slug));
+    assert.ok(indices.every((i) => i >= 0), `missing fixture in ${JSON.stringify(actual)}`);
+    for (let i = 1; i < indices.length; i += 1) {
+      assert.ok(indices[i - 1] < indices[i], `order violated in ${JSON.stringify(actual)}`);
+    }
+  };
+
   it("lists only approved products", async () => {
     const { status, body } = await req("GET", "/api/products");
     assert.equal(status, 200);
     const slugs = slugsOf(body.data);
-    assert.deepEqual(new Set(slugs), new Set([
-      "alpha-ui-kit-pro",
-      "beta-ebook-guide",
-      "gamma-code-starter",
-    ]));
+    for (const slug of FIXTURE_SLUGS) assert.ok(slugs.includes(slug), slug);
+    assert.ok(!slugs.includes("delta-website-template"), "archived fixture hidden");
+    assert.ok(!slugs.includes("alpha-ui-kit-pro-2"), "pending duplicate hidden");
   });
 
   it("searches name, tags, software, and seller name", async () => {
     const byName = await req("GET", "/api/products?search=alpha");
-    assert.deepEqual(slugsOf(byName.body.data), ["alpha-ui-kit-pro"]);
+    assert.ok(slugsOf(byName.body.data).includes("alpha-ui-kit-pro"));
+    assert.ok(!slugsOf(byName.body.data).includes("beta-ebook-guide"));
 
     const byTag = await req("GET", "/api/products?search=FIGMA");
-    assert.deepEqual(slugsOf(byTag.body.data), ["alpha-ui-kit-pro"]);
+    assert.ok(slugsOf(byTag.body.data).includes("alpha-ui-kit-pro"));
+    assert.ok(!slugsOf(byTag.body.data).includes("beta-ebook-guide"));
 
     const bySoftware = await req("GET", "/api/products?search=vs%20code");
-    assert.deepEqual(slugsOf(bySoftware.body.data), ["gamma-code-starter"]);
+    assert.ok(slugsOf(bySoftware.body.data).includes("gamma-code-starter"));
+    assert.ok(!slugsOf(bySoftware.body.data).includes("alpha-ui-kit-pro"));
 
     const bySeller = await req("GET", "/api/products?search=Test%20Seller%20Two");
-    assert.deepEqual(slugsOf(bySeller.body.data), ["gamma-code-starter"]);
+    assert.ok(slugsOf(bySeller.body.data).includes("gamma-code-starter"));
+    assert.ok(!slugsOf(bySeller.body.data).includes("alpha-ui-kit-pro"));
   });
 
   it("filters by category slug and id", async () => {
     const bySlug = await req("GET", "/api/products?category=ui-kits");
-    assert.deepEqual(slugsOf(bySlug.body.data), ["alpha-ui-kit-pro"]);
+    assert.ok(slugsOf(bySlug.body.data).includes("alpha-ui-kit-pro"));
+    assert.ok(bySlug.body.data.every((p) => p.categoryName === "UI Kits"));
 
     const byId = await req("GET", `/api/products?categoryId=${categories.ebooks._id}`);
-    assert.deepEqual(slugsOf(byId.body.data), ["beta-ebook-guide"]);
+    assert.ok(slugsOf(byId.body.data).includes("beta-ebook-guide"));
+    assert.ok(byId.body.data.every((p) => p.categoryId === String(categories.ebooks._id)));
 
     const bogusSlug = await req("GET", "/api/products?category=nope");
     assert.equal(bogusSlug.status, 400);
@@ -515,16 +556,16 @@ describe("public product API", () => {
 
   it("sorting modes work", async () => {
     const low = await req("GET", "/api/products?sort=price-low-to-high");
-    assert.deepEqual(slugsOf(low.body.data), ["beta-ebook-guide", "alpha-ui-kit-pro", "gamma-code-starter"]);
+    assertSlugsInOrder(slugsOf(low.body.data), ["beta-ebook-guide", "alpha-ui-kit-pro", "gamma-code-starter"]);
 
     const high = await req("GET", "/api/products?sort=price-high-to-low");
-    assert.deepEqual(slugsOf(high.body.data), ["gamma-code-starter", "alpha-ui-kit-pro", "beta-ebook-guide"]);
+    assertSlugsInOrder(slugsOf(high.body.data), ["gamma-code-starter", "alpha-ui-kit-pro", "beta-ebook-guide"]);
 
     const recent = await req("GET", "/api/products?sort=recently-added");
-    assert.deepEqual(slugsOf(recent.body.data), ["gamma-code-starter", "beta-ebook-guide", "alpha-ui-kit-pro"]);
+    assertSlugsInOrder(slugsOf(recent.body.data), ["gamma-code-starter", "beta-ebook-guide", "alpha-ui-kit-pro"]);
 
     const best = await req("GET", "/api/products?sort=best-selling");
-    assert.deepEqual(slugsOf(best.body.data), ["gamma-code-starter", "beta-ebook-guide", "alpha-ui-kit-pro"]);
+    assertSlugsInOrder(slugsOf(best.body.data), ["gamma-code-starter", "beta-ebook-guide", "alpha-ui-kit-pro"]);
   });
 
   it("rejects invalid query parameters", async () => {
@@ -553,7 +594,8 @@ describe("public product API", () => {
   it("trending sorts by totalSales and excludes archived", async () => {
     const { status, body } = await req("GET", "/api/products/trending");
     assert.equal(status, 200);
-    assert.deepEqual(slugsOf(body.data), ["gamma-code-starter", "beta-ebook-guide", "alpha-ui-kit-pro"]);
+    assertSlugsInOrder(slugsOf(body.data), ["gamma-code-starter", "beta-ebook-guide", "alpha-ui-kit-pro"]);
+    assert.ok(!slugsOf(body.data).includes("delta-website-template"));
   });
 
   it("single-product endpoint guards visibility and id format", async () => {

@@ -461,6 +461,12 @@ export async function approveProduct(id) {
   if (!REVIEWABLE_STATUSES.includes(doc.status)) {
     throw httpError(409, "Only pending products can be approved");
   }
+  if (!doc.digitalFile?.fileId) {
+    throw httpError(
+      409,
+      "A digital file must be uploaded before this product can be approved"
+    );
+  }
   await db.collection(PRODUCTS_COLLECTION).updateOne(
     { _id: doc._id },
     {
@@ -659,6 +665,7 @@ function baseFields(doc) {
     software: doc.software ?? "",
     fileType: doc.fileType ?? null,
     fileSize: doc.fileSize ?? null,
+    hasDigitalFile: Boolean(doc.digitalFile?.fileId),
     averageRating: doc.averageRating ?? 0,
     totalSales: doc.totalSales ?? 0,
     createdAt: doc.createdAt,
@@ -667,6 +674,8 @@ function baseFields(doc) {
 }
 
 // Owner/Admin view: includes seller identity and review outcome.
+// The GridFS fileId is deliberately never serialized — owners and
+// admins see only the safe digital-file summary.
 export function serializeProduct(doc) {
   return {
     ...baseFields(doc),
@@ -674,6 +683,14 @@ export function serializeProduct(doc) {
     sellerName: doc.sellerName,
     status: doc.status,
     rejectionReason: doc.rejectionReason ?? null,
+    digitalFile: doc.digitalFile?.fileId
+      ? {
+          originalName: doc.digitalFile.originalName ?? null,
+          mimeType: doc.digitalFile.mimeType ?? null,
+          sizeBytes: doc.digitalFile.sizeBytes ?? null,
+          uploadedAt: doc.digitalFile.uploadedAt ?? null,
+        }
+      : null,
   };
 }
 
