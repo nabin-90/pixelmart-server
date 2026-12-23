@@ -252,6 +252,31 @@ recent-download statistics; no separate analytics collection.
 Monthly series always contain the latest 12 calendar months
 (UTC, oldest first, zero-filled).
 
+## Seller sales & earnings routes (Bearer JWT + seller role)
+
+Read-only per-item sales and totals from the seller's own paid
+order snapshots (snapshot `unitPrice`, integer-cents math,
+commission 10% per item, net 90%). No buyer information exposed.
+
+| Route | Description |
+| --- | --- |
+| `GET /api/seller/sales` | Every paid sale item for this seller, newest first: `{ orderId, productId, productName, purchaseDate, quantity, grossSale, commission, netEarnings }` |
+| `GET /api/seller/earnings` | `{ totalGrossSales, totalCommission, totalNetEarnings, totalUnitsSold, earningsHistory[12 months] }` |
+
+## Admin order & payment record routes (Bearer JWT + admin role)
+
+Read-only. There is no endpoint to mark an order paid — only the
+signature-verified Stripe webhook transitions orders. Serializers
+never expose Stripe session ids, idempotency keys, secrets, or
+card data; the verified PaymentIntent id appears for admins only
+as the transaction identifier (unpaid orders report `null`).
+
+| Route | Description |
+| --- | --- |
+| `GET /api/admin/orders?search=&status=` | Orders newest first with buyer name/email, items, total, status, dates. `search` matches order id (24-hex) or buyer email (case-insensitive contains); `status` is `paid` or `pending_payment` (invalid → `400`) |
+| `GET /api/admin/orders/:id` | Order detail with safe payment summary (`provider`, `sessionStatus`, `transactionId`, `paidAt`, sanitized `lastPaymentError`) and recent webhook events (`type`, `processedAt`) |
+| `GET /api/admin/payments?search=&status=` | One row per order: `transactionId` (PaymentIntent when available, else `null`), order id, buyer, gateway, amount, payment status, validation date (`paidAt`), session status, sanitized payment error, latest webhook event. `search` matches transaction id or order id; `status` filters order status |
+
 ## Seller routes (Bearer JWT + seller role)
 
 | Route | Description |

@@ -21,7 +21,7 @@ const MONTHS_IN_SERIES = 12;
 
 let indexPromise = null;
 
-async function ensureIndexes() {
+export async function ensureStatsIndexes() {
   if (!indexPromise) {
     indexPromise = Promise.all([
       getDB()
@@ -71,7 +71,7 @@ async function ensureIndexes() {
 
 // Quantity expression for a snapshot item: valid positive number
 // quantity, otherwise 1 (current snapshots have no quantity field).
-function quantityExpr(itemPath) {
+export function quantityExpr(itemPath) {
   return {
     $cond: [
       {
@@ -87,7 +87,7 @@ function quantityExpr(itemPath) {
 }
 
 // Integer cents charged for one snapshot item.
-function itemCentsExpr(itemPath) {
+export function itemCentsExpr(itemPath) {
   return {
     $multiply: [
       { $round: [{ $multiply: [`${itemPath}.unitPrice`, 100] }, 0] },
@@ -97,17 +97,17 @@ function itemCentsExpr(itemPath) {
 }
 
 // Effective paid date for monthly grouping/sorting.
-function paidDateExpr() {
+export function paidDateExpr() {
   return { $ifNull: ["$payment.paidAt", "$createdAt"] };
 }
 
-function monthKeyExpr(dateExpr) {
+export function monthKeyExpr(dateExpr) {
   return {
     $dateToString: { format: "%Y-%m", date: dateExpr, timezone: "UTC" },
   };
 }
 
-function toMonthList(rows, build) {
+export function toMonthList(rows, build) {
   // Latest 12 calendar months (UTC), oldest first, zero-filled.
   const byMonth = new Map(rows.map((row) => [row._id, row]));
   const now = new Date();
@@ -120,7 +120,7 @@ function toMonthList(rows, build) {
   return result;
 }
 
-function centsToDollars(cents) {
+export function centsToDollars(cents) {
   return Math.round(Number(cents) || 0) / 100;
 }
 
@@ -133,7 +133,7 @@ function toIsoString(value) {
 // ---------- Buyer stats ----------
 
 export async function getBuyerStats(actorId) {
-  await ensureIndexes();
+  await ensureStatsIndexes();
   const db = getDB();
   const buyerObjectId = new ObjectId(actorId);
 
@@ -276,7 +276,7 @@ export async function getBuyerStats(actorId) {
 // ---------- Seller stats ----------
 
 export async function getSellerStats(actorId) {
-  await ensureIndexes();
+  await ensureStatsIndexes();
   const db = getDB();
   const sellerObjectId = new ObjectId(actorId);
 
@@ -435,7 +435,7 @@ export async function getSellerStats(actorId) {
 // ---------- Admin stats ----------
 
 export async function getAdminStats() {
-  await ensureIndexes();
+  await ensureStatsIndexes();
   const db = getDB();
 
   const userRows = await db
