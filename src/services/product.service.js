@@ -4,6 +4,9 @@ import { getDB } from "../config/db.js";
 import { USER_COLLECTION } from "./user.service.js";
 
 export const PRODUCTS_COLLECTION = "products";
+// Literal (not an import) to avoid a checkout<->product import cycle;
+// must stay in sync with ORDERS_COLLECTION in checkout.service.js.
+const ORDERS_COLLECTION_NAME = "orders";
 export const PRODUCT_STATUSES = ["pending", "approved", "rejected", "archived"];
 
 // NOTE (Phase 5 limitation): products carry file metadata only
@@ -706,4 +709,53 @@ export function serializePublicProduct(doc) {
     sellerId: String(doc.sellerId),
     sellerName: doc.sellerName,
   };
+}
+
+/**
+ * One-off reconciliation for `totalSales` (explicitly invoked via
+ * `npm run reconcile:sales`, never on server startup): recomputes
+ * every product's totalSales exclusively from existing `paid` order
+ * snapshots — one sale per purchased item — using ordinary queries
+ * (no aggregation pipeline, matching project convention). Archived
+ * products still count when their document exists; snapshot items
+ * whose product no longer exists are skipped. Orders and payment
+ * records are never modified, and statuses are never changed.
+ * Idempotent: a second run recomputes the same values.
+ */
+export async function reconcileProductTotalSales() {
+  const db = getDB();
+
+  const counts = new Map();
+  const paidOrders = db
+    .collection(ORDERS_COLLECTION_NAME)
+    .find({ status: "paid" });
+  for await (const order of paidOrders) {
+    for (const item of order.items || []) {
+      if (!item?.productId) continue;
+      const quantity =
+        Number.isInteger(item.quantity) && item.quantity > 0
+          ? item.quantity
+          : 1;
+      const key = String(item.productId);
+      counts.set(key, (counts.get(key) || 0) + quantity);
+    }
+  }
+
+  const now = new Date();
+  let checked = 0;
+  let updated = 0;
+  const products = db.collection(PRODUCTS_COLLECTION).find({});
+  for await (const product of products) {
+    checked += 1;
+    const expected = counts.get(String(product._id)) || 0;
+    if ((product.totalSales ?? 0) !== expected) {
+      await db.collection(PRODUCTS_COLLECTION).updateOne(
+        { _id: product._id },
+        { $set: { totalSales: expected, updatedAt: now } }
+      );
+      updated += 1;
+    }
+  }
+
+  return { paidOrdersWithItems: counts.size, productsChecked: checked, productsUpdated: updated };
 }

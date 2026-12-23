@@ -2,7 +2,7 @@ import { ObjectId } from "mongodb";
 
 import { getDB } from "../config/db.js";
 import { ORDERS_COLLECTION } from "./checkout.service.js";
-import { isValidObjectId } from "./product.service.js";
+import { PRODUCTS_COLLECTION, isValidObjectId } from "./product.service.js";
 import { runGuardedMutation } from "./user-management.service.js";
 
 // Stripe webhook processing. Events arrive only after signature
@@ -102,6 +102,25 @@ async function handleSessionCompleted(session, options) {
     );
   if (result.modifiedCount === 0) {
     return { ignored: "already paid" };
+  }
+
+  // The order actually transitioned pending_payment -> paid in this
+  // transaction: count one sale per purchased item (quantity 1 per
+  // snapshot item today). Archived products still count when their
+  // document exists. Duplicate/stale events never reach here — the
+  // payment_events insert and the paid-status guard above return
+  // first — so sales can never be incremented twice.
+  for (const item of order.items || []) {
+    if (!item?.productId) continue;
+    const quantity =
+      Number.isInteger(item.quantity) && item.quantity > 0 ? item.quantity : 1;
+    await getDB()
+      .collection(PRODUCTS_COLLECTION)
+      .updateOne(
+        { _id: item.productId },
+        { $inc: { totalSales: quantity }, $set: { updatedAt: now } },
+        options
+      );
   }
   return { processed: "order marked paid" };
 }
