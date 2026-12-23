@@ -114,6 +114,13 @@ function optionalEnvValue(name) {
 const stripeSecretKey = optionalEnvValue("STRIPE_SECRET_KEY");
 const stripeWebhookSecret = optionalEnvValue("STRIPE_WEBHOOK_SECRET");
 
+// Optional Gemini configuration for AI product recommendations.
+// Absent key disables the recommendations endpoint with 503
+// instead of failing server boot. The model name is configurable
+// and defaults to gemini-helium. Values are never logged/exposed.
+const geminiApiKey = optionalEnvValue("GEMINI_API_KEY");
+const geminiModel = optionalEnvValue("GEMINI_MODEL") || "gemini-helium";
+
 export const env = Object.freeze({
   betterAuthUrl: parseBetterAuthUrl(process.env.BETTER_AUTH_URL),
   port: parsePort(process.env.PORT),
@@ -124,4 +131,6 @@ export const env = Object.freeze({
   mongodbDbName,
   stripeSecretKey,
   stripeWebhookSecret,
+  geminiApiKey,
+  geminiModel,
 });

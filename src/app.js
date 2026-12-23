@@ -21,6 +21,7 @@ import adminOrderRoutes from "./routes/admin-order.routes.js";
 import adminPaymentRoutes from "./routes/admin-payment.routes.js";
 import sellerReviewRoutes from "./routes/seller-review.routes.js";
 import sellerSalesRoutes from "./routes/seller-sales.routes.js";
+import aiRoutes from "./routes/ai.routes.js";
 import statsRoutes from "./routes/stats.routes.js";
 import stripeWebhookRoutes from "./routes/stripe-webhook.routes.js";
 import errorHandler from "./middleware/error-handler.js";
@@ -70,6 +71,7 @@ app.use("/api/seller", sellerSalesRoutes);
 app.use("/api/admin/orders", adminOrderRoutes);
 app.use("/api/admin/payments", adminPaymentRoutes);
 app.use("/api/stats", statsRoutes);
+app.use("/api/ai", aiRoutes);
 app.use("/api/admin/reviews", adminReviewRoutes);
 
 app.use(notFound);

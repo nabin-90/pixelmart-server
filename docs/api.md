@@ -260,6 +260,26 @@ recent-download statistics; no separate analytics collection.
 Monthly series always contain the latest 12 calendar months
 (UTC, oldest first, zero-filled).
 
+## AI recommendations route (public)
+
+`POST /api/ai/recommendations` — public product-discovery
+endpoint calling Google Gemini server-side (`@google/genai`;
+key/model from server-only `GEMINI_API_KEY` / `GEMINI_MODEL`,
+default model `gemini-helium`). Body: `{ "message": "…" }` only
+(non-empty after trim, ≤500 chars; extra fields → `400`). The
+server offers Gemini at most 20 currently public products
+(approved, active seller; bounded public fields only, never file
+ids) and asks for strict JSON `{ reply, recommendedIds }`.
+Returned ids are re-validated against that exact candidate set
+and resolved through the public product serializer (max 4, model
+order); hallucinated ids are dropped. Responses:
+`200 { data: { reply, recommendations: [public product…] } }`
+(empty list + honest reply when nothing suits or the catalog is
+empty; unparseable model output falls back the same way),
+`400` invalid message, `503` Gemini not configured,
+`502` provider failure/timeout. No keys or raw provider errors
+are ever exposed.
+
 ## Seller sales & earnings routes (Bearer JWT + seller role)
 
 Read-only per-item sales and totals from the seller's own paid
