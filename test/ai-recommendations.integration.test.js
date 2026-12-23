@@ -306,3 +306,95 @@ describe("configuration and provider failures", () => {
     );
   });
 });
+
+describe("transient provider retries", () => {
+  const successPayload = async () => ({
+    text: JSON.stringify({
+      reply: "Recovered after retry.",
+      recommendedIds: [String(products.beta._id)],
+    }),
+  });
+  const providerError = (status, extra = {}) =>
+    Object.assign(new Error(`provider ${status} detail`), { status, ...extra });
+
+  it("first attempt 503, second succeeds", async () => {
+    capturedParams = [];
+    let calls = 0;
+    handler = async () => {
+      calls += 1;
+      if (calls === 1) throw providerError(503);
+      return successPayload();
+    };
+    const { status, body } = await reqPost({ message: "dashboard kit" });
+    assert.equal(status, 200);
+    assert.equal(calls, 2);
+    assert.equal(body.data.recommendations[0].id, String(products.beta._id));
+  });
+
+  it("first attempts 429, later succeeds within 3 total attempts", async () => {
+    let calls = 0;
+    handler = async () => {
+      calls += 1;
+      if (calls <= 2) throw providerError(429);
+      return successPayload();
+    };
+    const { status } = await reqPost({ message: "dashboard kit" });
+    assert.equal(status, 200);
+    assert.equal(calls, 3);
+  });
+
+  it("all attempts failing transiently exhausts to the safe 502", async () => {
+    let calls = 0;
+    handler = async () => {
+      calls += 1;
+      throw providerError(503);
+    };
+    const { status, body } = await reqPost({ message: "dashboard kit" });
+    assert.equal(status, 502);
+    assert.equal(calls, 3);
+    assert.ok(!JSON.stringify(body).includes("provider 503 detail"));
+  });
+
+  it("permanent 400 (e.g. invalid key) is never retried", async () => {
+    let calls = 0;
+    handler = async () => {
+      calls += 1;
+      throw providerError(400);
+    };
+    const { status } = await reqPost({ message: "dashboard kit" });
+    assert.equal(status, 502);
+    assert.equal(calls, 1);
+  });
+
+  it("Retry-After header is honored before the retry", async () => {
+    let calls = 0;
+    handler = async () => {
+      calls += 1;
+      if (calls === 1) {
+        throw providerError(429, { headers: { "retry-after": "1" } });
+      }
+      return successPayload();
+    };
+    const started = Date.now();
+    const { status } = await reqPost({ message: "dashboard kit" });
+    const elapsed = Date.now() - started;
+    assert.equal(status, 200);
+    assert.equal(calls, 2);
+    assert.ok(elapsed >= 900, `waited for Retry-After (elapsed ${elapsed}ms)`);
+  });
+
+  it("no retry is attempted after the overall deadline", async () => {
+    let calls = 0;
+    handler = async () => {
+      calls += 1;
+      throw providerError(503, { headers: { "retry-after": "60" } });
+    };
+    const started = Date.now();
+    await assert.rejects(
+      () => getAiRecommendations({ message: "dashboard kit" }, { timeoutMs: 300 }),
+      (err) => err.statusCode === 502
+    );
+    assert.ok(Date.now() - started < 2000, "bounded by the deadline");
+    assert.equal(calls, 1);
+  });
+});

@@ -21,8 +21,11 @@ enforces authorization against the shared MongoDB user records.
 ## Purpose
 
 This API serves the public marketplace catalogue, seller product management,
-admin product moderation, and admin user management. It is the authority for
-roles and account status: every protected request re-checks the current
+admin product moderation, admin user management, cart/checkout/orders,
+Stripe payments, private digital-file delivery, verified reviews,
+aggregation-backed dashboard statistics, seller sales/earnings, admin
+order/payment records, and AI product recommendations. It is the authority
+for roles and account status: every protected request re-checks the current
 database record, so role changes, blocking, and account deletion take effect
 on already-issued tokens.
 
@@ -41,6 +44,38 @@ on already-issued tokens.
   (`buyer|seller|admin`), block/unblock accounts, with self-demotion,
   self-blocking, and last-active-admin protection enforced transactionally.
 - **Categories** — seeded catalogue categories served publicly.
+- **Cart, checkout & orders** — one cart per buyer; idempotent checkout
+  snapshots prices server-side into orders that stay `pending_payment`
+  until payment is verified.
+- **Stripe payments** — hosted Checkout Sessions plus a signature-verified
+  webhook that is the *only* path to `paid` (terminal); events are recorded
+  once in `payment_events` in the same transaction as order updates, and
+  each transition increments product `totalSales` exactly once.
+- **Private digital files** — seller uploads stored in MongoDB GridFS;
+  approval requires an uploaded file; paid buyers stream downloads through
+  entitlement-checked endpoints (no public file URLs).
+- **Verified reviews & moderation** — only paid-order snapshots confer
+  review eligibility (one active review per buyer/product, partial unique
+  index); buyer CRUD, seller read-only views, admin soft-removal with a
+  required reason; `averageRating`/`reviewCount` recomputed in the same
+  transaction as every review mutation.
+- **Dashboard statistics (aggregation)** — buyer/seller/admin pipelines
+  (`$match/$group/$lookup/$unwind`) over paid snapshots: totals, monthly
+  series (latest 12 months), category distribution, best sellers; money in
+  integer cents, commission 10% / seller net 90% per sale.
+- **Seller sales/earnings & admin records** — per-item paid sales, earnings
+  totals + history, and read-only admin order/payment listings with search
+  and status filters (there is deliberately no admin mark-paid capability).
+- **Pagination** — `page`/`size` (default 1/12, max 50) with sibling
+  `pagination: { totalCount, page, totalPages, pageSize }` metadata on the
+  public products list and the admin users list.
+- **AI recommendations** — `POST /api/ai/recommendations` sends at most 20
+  currently public products to Google Gemini (`@google/genai`, server-only
+  key) and returns structured JSON; ids are re-validated against the exact
+  candidate set and resolved through the public serializer. Transient
+  429/503 failures retry within the 20s deadline.
+- **Seller applications** — buyer store applications with transactional
+  approve-to-seller promotion.
 
 ## Technology stack
 
@@ -60,6 +95,9 @@ Dependencies (`package.json`):
 | `jose` | JWKS-based JWT verification (`verifyJwtToken`) |
 | `cors` | Credentialed, allow-listed CORS for the Next.js client |
 | `dotenv` | Loading `.env` configuration |
+| `stripe` | Checkout Sessions and webhook signature verification |
+| `multer` | Multipart handling for seller digital-file uploads |
+| `@google/genai` | Gemini client for AI product recommendations (server-side only) |
 
 Dev dependency: `nodemon` (development auto-restart). Tests use Node's
 built-in test runner (`node --test`) — no extra test framework.
@@ -84,6 +122,7 @@ npm run dev                  # nodemon auto-restart (http://localhost:8000)
 npm start                    # plain Node server
 npm test                     # run the full test suite (node --test)
 npm run seed:categories      # upsert the catalogue categories by slug
+npm run reconcile:sales      # one-off, idempotent totalSales recompute from paid snapshots
 ```
 
 ## Environment variables
@@ -101,6 +140,8 @@ commit `.env`.
 | `MONGODB_DB_NAME` | Database name (must be the shared PixelMart database) |
 | `STRIPE_SECRET_KEY` | Optional Stripe test-mode secret key (`sk_test_…`); blank disables payment endpoints (503). Server-only |
 | `STRIPE_WEBHOOK_SECRET` | Optional Stripe webhook signing secret (`whsec_…`), used by the webhook phase. Server-only |
+| `GEMINI_API_KEY` | Optional Google Gemini API key for AI recommendations; blank disables that endpoint (503). Server-only |
+| `GEMINI_MODEL` | Gemini model name for recommendations (default `gemini-helium`) |
 
 ## Architecture overview
 
@@ -111,11 +152,19 @@ src/
   config/
     env.js                   Validated environment config (names only in errors)
     db.js                    Single reusable MongoClient (connectDB/getDB/getMongoClient)
-  routes/                    admin-product, admin-user, seller-product, product,
-                             category, auth (me), health, seller-profile
+  routes/                    auth (me), health, category, product, seller-product,
+                             admin-product, admin-user, seller-profile,
+                             seller-application, admin-seller-application, cart,
+                             checkout, order, stripe-webhook, review,
+                             seller-review, admin-review, seller-sales,
+                             admin-order, admin-payment, stats, ai
   controllers/               Thin HTTP adapters over services
   services/                  product, category, user, user-management,
-                             seller-profile, jwt
+                             seller-profile, seller-application, cart, checkout,
+                             stripe, payment-webhook, product-file, review,
+                             stats, sales, admin-records, pagination, gemini,
+                             ai-recommendations, jwt
+  scripts/                   seed-categories, reconcile-product-sales
   middleware/                auth (verifyToken), role (verifyAdmin/Seller/Buyer),
                              ownership, not-found, error-handler
 docs/api.md                  Full API reference
@@ -172,19 +221,28 @@ Every response uses one JSON envelope:
 { "success": false, "message": "..." }
 ```
 
+Paginated list endpoints additionally return a sibling
+`pagination: { totalCount, page, totalPages, pageSize }` object beside
+`data` (which stays the page's item array).
+
 Status usage: `400` validation (fields, ids, query params, JSON), `401`
 missing/invalid/expired token or stale role, `403` insufficient role,
 non-owner, or blocked account, `404` missing or unpublished resource,
 `409` invalid state transition (e.g. approving a non-pending product,
-demoting/blocking the last active admin), `413` body too large, `503`
-database unavailable. Errors never include stack traces or credentials;
-5xx messages are generic. See **[docs/api.md](./docs/api.md)** for the full
-route reference.
+demoting/blocking the last active admin), `413` body too large, `502`
+upstream AI provider failure after bounded retries, `503`
+database unavailable (or an optional external service unconfigured).
+Errors never include stack traces or credentials; 5xx messages are
+generic. See **[docs/api.md](./docs/api.md)** for the full route reference.
 
 ## Deliberately not implemented yet
 
-Product file uploads/private storage and download endpoints, cart/checkout
-and payments, verified-purchaser reviews, seller commission, pagination,
-MongoDB aggregation/indexing work, and AI recommendations are reserved for
-later phases. `averageRating`/`totalSales` are server-owned counters that
-stay `0` until the sales/reviews phases populate them.
+Automated seller payouts / Stripe Connect (commission and net earnings are
+calculated and reported, never disbursed), pagination beyond the public
+products and admin users lists, and download-history analytics beyond the
+per-item `lastDownloadedAt` stamp used by buyer statistics. Everything else
+listed above is implemented and covered by the integration test suite.
+`averageRating`/`reviewCount` are recomputed from active reviews on every
+review mutation; `totalSales` increments exactly once per item when the
+verified webhook transitions an order to `paid` (use
+`npm run reconcile:sales` to recompute it from paid snapshots).
