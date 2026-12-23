@@ -1,3 +1,4 @@
+import { parsePaginationParams } from "../services/pagination.service.js";
 import * as userManagement from "../services/user-management.service.js";
 
 // Thin admin user controllers. All authorization (verifyToken +
@@ -6,11 +7,16 @@ import * as userManagement from "../services/user-management.service.js";
 
 export async function listAdminUsers(req, res, next) {
   try {
-    const users = await userManagement.listUsers();
+    const { page, pageSize } = parsePaginationParams(req.query);
+    const { items, pagination } = await userManagement.listUsers({
+      page,
+      pageSize,
+    });
     res.status(200).json({
       success: true,
       message: "Users fetched successfully",
-      data: users,
+      data: items,
+      pagination,
     });
   } catch (err) {
     next(err);

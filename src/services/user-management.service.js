@@ -1,4 +1,8 @@
 import { getDB, getMongoClient } from "../config/db.js";
+import {
+  buildPagination,
+  paginationWindow,
+} from "./pagination.service.js";
 import { USER_COLLECTION, findUserDocById } from "./user.service.js";
 
 // Admin user management over the existing Better Auth "user"
@@ -56,14 +60,23 @@ export function serializeUser(doc) {
   };
 }
 
-export async function listUsers() {
+export async function listUsers({ page = 1, pageSize = 12 } = {}) {
   const db = getDB();
+  // Existing ordering preserved (oldest first); _id tiebreak only
+  // makes page boundaries deterministic.
+  const totalCount = await db.collection(USER_COLLECTION).countDocuments({});
+  const { skip, limit } = paginationWindow(page, pageSize);
   const docs = await db
     .collection(USER_COLLECTION)
     .find({})
-    .sort({ createdAt: 1 })
+    .sort({ createdAt: 1, _id: 1 })
+    .skip(skip)
+    .limit(limit)
     .toArray();
-  return docs.map(serializeUser);
+  return {
+    items: docs.map(serializeUser),
+    pagination: buildPagination(totalCount, page, pageSize),
+  };
 }
 
 export async function getUserById(id) {

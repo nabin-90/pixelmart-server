@@ -1,6 +1,10 @@
 import { ObjectId } from "mongodb";
 
 import { getDB } from "../config/db.js";
+import {
+  buildPagination,
+  paginationWindow,
+} from "./pagination.service.js";
 import { USER_COLLECTION } from "./user.service.js";
 
 export const PRODUCTS_COLLECTION = "products";
@@ -559,15 +563,18 @@ export async function isSellerBlocked(sellerId) {
   return doc?.status === "blocked";
 }
 
-export async function listPublicProducts({
-  search,
-  categoryId,
-  minPrice,
-  maxPrice,
-  minRating,
-  fileType,
-  sortKey,
-} = {}) {
+export async function listPublicProducts(
+  {
+    search,
+    categoryId,
+    minPrice,
+    maxPrice,
+    minRating,
+    fileType,
+    sortKey,
+  } = {},
+  { page = 1, pageSize = 12 } = {}
+) {
   const db = getDB();
   let filter = { status: "approved" };
 
@@ -598,11 +605,19 @@ export async function listPublicProducts({
 
   filter = excludeBlockedSellers(filter, await getBlockedSellerIds(db));
 
-  return db
-    .collection(PRODUCTS_COLLECTION)
+  // Filters first, then the matching count, then the existing sort,
+  // then the requested page window.
+  const collection = db.collection(PRODUCTS_COLLECTION);
+  const totalCount = await collection.countDocuments(filter);
+  const { skip, limit } = paginationWindow(page, pageSize);
+  const docs = await collection
     .find(filter)
     .sort(getPublicSort(sortKey))
+    .skip(skip)
+    .limit(limit)
     .toArray();
+
+  return { items: docs, pagination: buildPagination(totalCount, page, pageSize) };
 }
 
 export async function listFeaturedProducts() {

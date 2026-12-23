@@ -132,10 +132,22 @@ after(async () => {
 describe("admin user listing + details", () => {
   it("admin can list users with safe serialized fields", async () => {
     const token = await tokenFor(users.admin1);
-    const { status, body } = await req("GET", "/api/admin/users", { token });
-    assert.equal(status, 200);
-    assert.equal(body.success, true);
-    const listed = body.data.find((u) => u.id === String(users.target._id));
+    // Paginated since Phase 15E-A: walk pages via the metadata
+    // until the target user appears.
+    let listed;
+    let page = 1;
+    for (;;) {
+      const { status, body } = await req(
+        "GET",
+        `/api/admin/users?size=50&page=${page}`,
+        { token }
+      );
+      assert.equal(status, 200);
+      assert.equal(body.success, true);
+      listed = body.data.find((u) => u.id === String(users.target._id));
+      if (listed || page >= body.pagination.totalPages) break;
+      page += 1;
+    }
     assert.ok(listed, "target user is listed");
     assert.equal(listed.email, emails.target);
     assert.equal(listed.role, "buyer");

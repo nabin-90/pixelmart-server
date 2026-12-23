@@ -1,6 +1,7 @@
 import { unlink } from "node:fs/promises";
 
 import * as categoryService from "../services/category.service.js";
+import { parsePaginationParams } from "../services/pagination.service.js";
 import * as products from "../services/product.service.js";
 import * as productFiles from "../services/product-file.service.js";
 
@@ -254,20 +255,26 @@ export async function listPublicProducts(req, res, next) {
       throw httpError(400, "Invalid sort value");
     }
 
-    const docs = await products.listPublicProducts({
-      search,
-      categoryId,
-      minPrice,
-      maxPrice,
-      minRating,
-      fileType,
-      sortKey,
-    });
+    const { page, pageSize } = parsePaginationParams(req.query);
+
+    const { items, pagination } = await products.listPublicProducts(
+      {
+        search,
+        categoryId,
+        minPrice,
+        maxPrice,
+        minRating,
+        fileType,
+        sortKey,
+      },
+      { page, pageSize }
+    );
 
     res.status(200).json({
       success: true,
       message: "Products fetched successfully",
-      data: docs.map(products.serializePublicProduct),
+      data: items.map(products.serializePublicProduct),
+      pagination,
     });
   } catch (err) {
     next(err);

@@ -50,8 +50,16 @@ comes from the verified token — never from the request body.
 | `minRating` | Minimum `averageRating`, 0–5 |
 | `fileType` | Exact file type, case-insensitive (e.g. `ZIP`) |
 | `sort` | `price-low-to-high` \| `price-high-to-low` \| `recently-added` (default) \| `best-selling` |
+| `page` | 1-based page number (default `1`) |
+| `size` | Page size, 1–50 (default `12`) |
 
-Invalid values → `400`. No pagination yet (by design this phase).
+Invalid values → `400`. Search/filters/sort apply before
+pagination. The response envelope keeps `data` as the current
+page's item array and adds a sibling
+`pagination: { totalCount, page, totalPages, pageSize }`
+(`totalPages` is `0` when nothing matches). Example:
+`GET /api/products?search=kit&page=2&size=12` →
+`{ success: true, message: "…", data: […12 items…], pagination: { totalCount: 30, page: 2, totalPages: 3, pageSize: 12 } }`.
 
 Public product responses never include `rejectionReason` or internal
 fields. They do include `sellerId` + `sellerName` — the minimum public
@@ -356,7 +364,7 @@ cannot be re-reviewed (`409`).
 
 | Route | Description |
 | --- | --- |
-| `GET /api/admin/users` | All users, allowlisted fields only (name, email, role, status, image, phone, bio, emailVerified, createdAt, updatedAt) |
+| `GET /api/admin/users?page=&size=` | Users oldest-first, paginated (`page` default 1, `size` default 12, max 50; invalid → `400`); sibling `pagination: { totalCount, page, totalPages, pageSize }` beside the `data` array; allowlisted fields only (name, email, role, status, image, phone, bio, emailVerified, createdAt, updatedAt) |
 | `GET /api/admin/users/:id` | One user (`404` if missing) |
 | `PATCH /api/admin/users/:id/role` | Body `{ "role": "buyer\|seller\|admin" }` only; extra fields or invalid role → `400`; self-demotion or demoting the last active admin → `409` |
 | `PATCH /api/admin/users/:id/block` | Sets status `blocked` (idempotent); self-block or blocking the last active admin → `409` |
@@ -387,9 +395,11 @@ Unique errors never expose stack traces, tokens, or credentials.
 - Digital files upload to private GridFS storage (see Seller
   routes), approval requires an uploaded file, but there are no
   download endpoint above streams paid buyers' files.
-- No pagination, commissions, aggregation, indexing, or
-  recommendations yet. (Cart, checkout, orders, Stripe payments,
-  paid-order downloads, and verified reviews exist above.)
+- No commissions, recommendations, or pagination beyond the
+  public products and admin users lists yet. (Cart, checkout,
+  orders, Stripe payments, paid-order downloads, verified
+  reviews, and aggregation-backed dashboard statistics exist
+  above.)
 - `averageRating` / `reviewCount` are recomputed from active reviews
   on every review mutation; `totalSales` is a server-owned counter
   (currently `0`). None can be set by clients.
