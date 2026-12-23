@@ -233,6 +233,25 @@ in the same guarded transaction.
 | `GET /api/admin/reviews?productId=&rating=&removed=` | Bearer JWT + admin | All reviews with moderation fields; `removed` must be `true`/`false` when present |
 | `PATCH /api/admin/reviews/:id/remove` | Bearer JWT + admin | Soft-remove with required `{ "reason": "≤1000 chars" }`. Already removed → `409` |
 
+## Dashboard statistics routes (Bearer JWT + role)
+
+Aggregation-backed statistics scoped to the verified token user —
+no client-supplied ids are accepted. Money is aggregated in
+integer cents from paid order snapshots (`items.unitPrice` charged
+at purchase) and returned as USD dollars. Commission is 10% per
+sale (rounded per item), seller net earnings the remaining 90%.
+Paid downloads stamp `items[].lastDownloadedAt` on the order for
+recent-download statistics; no separate analytics collection.
+
+| Route | Role | Description |
+| --- | --- | --- |
+| `GET /api/stats/buyer` | buyer | `{ totalPurchases, totalSpent, downloadableProducts, totalReviews, recentPurchases[5], recentDownloads[5] }` from the caller's paid orders only |
+| `GET /api/stats/seller` | seller | Product counts by status, units/gross/commission/net from paid snapshots with this seller's `sellerId`, active-review average rating, latest-12-months series, top-5 best sellers |
+| `GET /api/stats/admin` | admin | User counts by role, product totals + pending, order total, verified revenue (paid only), monthly sales/revenue, monthly registrations, category distribution |
+
+Monthly series always contain the latest 12 calendar months
+(UTC, oldest first, zero-filled).
+
 ## Seller routes (Bearer JWT + seller role)
 
 | Route | Description |

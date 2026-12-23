@@ -329,6 +329,34 @@ export async function resolvePaidOrderDownload(actorId, orderId, productId) {
   return { order, item, product, digitalFile: product.digitalFile, storedFile };
 }
 
+/**
+ * Records a successful paid-order download on the purchased order
+ * item (`lastDownloadedAt`) for buyer "recent downloads" statistics.
+ * Reuses the existing order document — no new collection and no
+ * download-history analytics. Scoped to the buyer's own paid order;
+ * called by the download controller after entitlement and file
+ * checks pass, immediately before streaming begins.
+ */
+export async function markOrderItemDownloaded(actorId, orderId, productId) {
+  const now = new Date();
+  await getDB()
+    .collection(ORDERS_COLLECTION)
+    .updateOne(
+      {
+        _id: new ObjectId(orderId),
+        buyerId: new ObjectId(actorId),
+        status: "paid",
+        "items.productId": new ObjectId(productId),
+      },
+      {
+        $set: {
+          "items.$.lastDownloadedAt": now,
+          updatedAt: now,
+        },
+      }
+    );
+}
+
 // ---------- Stripe Checkout Sessions ----------
 
 /**

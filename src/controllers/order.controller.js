@@ -64,6 +64,19 @@ export async function downloadOrderItem(req, res, next) {
       req.params.productId
     );
 
+    // Record download activity for buyer statistics. Best-effort:
+    // entitlement and file existence already passed, and a tracking
+    // failure must never block the buyer's download.
+    try {
+      await checkout.markOrderItemDownloaded(
+        req.user.id,
+        req.params.orderId,
+        req.params.productId
+      );
+    } catch {
+      // Intentionally ignored — statistics only.
+    }
+
     stream = openStoredFileStream(resolved.digitalFile.fileId);
 
     const safeFilename = sanitizeOriginalName(

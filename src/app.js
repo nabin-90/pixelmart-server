@@ -18,6 +18,7 @@ import sellerApplicationRoutes from "./routes/seller-application.routes.js";
 import sellerProfileRoutes from "./routes/seller-profile.routes.js";
 import sellerProductRoutes from "./routes/seller-product.routes.js";
 import sellerReviewRoutes from "./routes/seller-review.routes.js";
+import statsRoutes from "./routes/stats.routes.js";
 import stripeWebhookRoutes from "./routes/stripe-webhook.routes.js";
 import errorHandler from "./middleware/error-handler.js";
 import notFound from "./middleware/not-found.js";
@@ -62,6 +63,7 @@ app.use("/api/checkout", checkoutRoutes);
 app.use("/api/orders", orderRoutes);
 app.use("/api/reviews", reviewRoutes);
 app.use("/api/seller/reviews", sellerReviewRoutes);
+app.use("/api/stats", statsRoutes);
 app.use("/api/admin/reviews", adminReviewRoutes);
 
 app.use(notFound);
