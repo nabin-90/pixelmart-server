@@ -207,6 +207,32 @@ record session/error state (sanitized `lastPaymentError`) and leave
 the order `pending_payment`; stale-session events never modify the
 current session, and `paid` is terminal.
 
+## Review routes
+
+Verified purchase reviews in their own `reviews` collection.
+Eligibility is derived exclusively from the buyer's own `paid`
+order snapshots: the product must appear in a paid order and the
+reviewer must not be the product's seller. At most one active
+review per buyer/product (partial unique index on
+`isRemoved: false`; duplicates → `409`). Buyer deletion hard-deletes
+the review; admin removal soft-removes it (`removedBy`,
+`removedReason`, `removedAt`) and the buyer may then re-review.
+Every create/update/delete/removal recomputes the product's
+`averageRating` (active reviews only, one decimal) and `reviewCount`
+in the same guarded transaction.
+
+| Route | Auth | Description |
+| --- | --- | --- |
+| `POST /api/reviews` | Bearer JWT + buyer | Create review (`201`). Body: `{ "productId", "rating": 1-5 integer, "comment": "≤1000 chars" }` only — extra fields (incl. buyer/seller/order ids) → `400`. No paid order snapshot → `403`; own product → `403`; duplicate active → `409`; unknown product → `404` |
+| `GET /api/reviews/me` | Bearer JWT + buyer | Caller's active reviews, newest first, with product summary |
+| `PATCH /api/reviews/:id` | Bearer JWT + buyer | Update own active review (`rating` and/or `comment`; at least one required). Another buyer's review → `404` |
+| `DELETE /api/reviews/:id` | Bearer JWT + buyer | Hard-delete own active review. Another buyer's review → `404` |
+| `GET /api/products/:id/reviews` | Public | Active reviews for a publicly available product (`404` otherwise), newest first. Reviewer exposes only `name`/`image` |
+| `GET /api/reviews/featured` | Public | Up to 4 newest genuine active reviews on publicly available products, with reviewer and product information |
+| `GET /api/seller/reviews?productId=&rating=` | Bearer JWT + seller | Read-only list of reviews on the caller's own products (via stored order-snapshot `sellerId`). No seller write endpoints exist |
+| `GET /api/admin/reviews?productId=&rating=&removed=` | Bearer JWT + admin | All reviews with moderation fields; `removed` must be `true`/`false` when present |
+| `PATCH /api/admin/reviews/:id/remove` | Bearer JWT + admin | Soft-remove with required `{ "reason": "≤1000 chars" }`. Already removed → `409` |
+
 ## Seller routes (Bearer JWT + seller role)
 
 | Route | Description |
@@ -317,14 +343,12 @@ Unique errors never expose stack traces, tokens, or credentials.
 - Digital files upload to private GridFS storage (see Seller
   routes), approval requires an uploaded file, but there are no
   download endpoint above streams paid buyers' files.
-- No pagination, reviews, payments, commissions,
-  aggregation, indexing, or recommendations yet. (Cart, checkout,
-  and orders exist above, but orders stay `pending_payment` —
-  nothing is ever marked paid without a verified payment, and no
-  digital files are delivered yet.)
-- `averageRating` / `totalSales` are server-owned counters (currently
-  `0` until reviews/sales phases populate them) and cannot be set by
-  clients.
+- No pagination, commissions, aggregation, indexing, or
+  recommendations yet. (Cart, checkout, orders, Stripe payments,
+  paid-order downloads, and verified reviews exist above.)
+- `averageRating` / `reviewCount` are recomputed from active reviews
+  on every review mutation; `totalSales` is a server-owned counter
+  (currently `0`). None can be set by clients.
 
 ## Category seeding
 
