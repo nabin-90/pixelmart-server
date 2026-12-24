@@ -1,6 +1,6 @@
 import { createReadStream } from "node:fs";
 import { open } from "node:fs/promises";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { GridFSBucket, ObjectId } from "mongodb";
 
 import { getDB } from "../config/db.js";
@@ -114,13 +114,11 @@ function hasSignature(sample, extension) {
 }
 
 /**
- * Validate an uploaded temp file against the extension/MIME/
- * signature allowlist. Returns the canonical metadata to persist.
+ * Validate a byte sample against the extension/MIME/signature
+ * allowlist. Shared by the single-shot temp-file path and chunked
+ * finalization (which reads its sample from the first chunk).
  */
-export async function validateDigitalFile({ tempPath, originalName, mimeType, sizeBytes }) {
-  if (!tempPath || sizeBytes == null) {
-    throw httpError(400, "A file is required");
-  }
+export function validateFileSample({ sample, originalName, mimeType, sizeBytes }) {
   if (sizeBytes > MAX_FILE_SIZE_BYTES) {
     throw httpError(413, "File exceeds the maximum size of 100 MB");
   }
@@ -137,17 +135,13 @@ export async function validateDigitalFile({ tempPath, originalName, mimeType, si
     throw httpError(400, "File type does not match its extension");
   }
 
-  const sample = await readSample(tempPath, extension === ".txt" ? 8192 : 16);
-  if (!hasSignature(sample, extension)) {
+  if (!sample || !hasSignature(sample, extension)) {
     throw httpError(400, "File content does not match its type");
   }
-  if (extension === ".txt") {
-    try {
-      new TextDecoder("utf-8", { fatal: true }).decode(sample);
-    } catch {
-      throw httpError(400, "File content does not match its type");
-    }
-  }
+  // NOTE: .txt UTF-8/NUL validation deliberately does NOT happen
+  // on this sample (it would both miss later bytes and false-reject
+  // multibyte characters split at the sample boundary). Callers run
+  // the streaming validator below over the entire file instead.
 
   return {
     extension,
@@ -155,6 +149,63 @@ export async function validateDigitalFile({ tempPath, originalName, mimeType, si
     originalName: sanitizeOriginalName(originalName),
     sizeBytes,
   };
+}
+
+/**
+ * Validate an uploaded temp file against the extension/MIME/
+ * signature allowlist. Returns the canonical metadata to persist.
+ */
+/**
+ * Streaming whole-file TXT validator: NUL scan + fatal UTF-8
+ * decoding across every buffer, carrying multibyte sequences
+ * across arbitrary boundaries via `{ stream: true }` and flushing
+ * at the end to catch incomplete trailing sequences. Never
+ * buffers the whole file.
+ */
+export function createTxtStreamValidator() {
+  const decoder = new TextDecoder("utf-8", { fatal: true });
+  const fail = () => {
+    throw httpError(400, "File content does not match its type");
+  };
+  return {
+    push(buffer) {
+      const buf = Buffer.isBuffer(buffer) ? buffer : Buffer.from(buffer);
+      if (buf.includes(0)) fail();
+      try {
+        decoder.decode(buf, { stream: true });
+      } catch {
+        fail();
+      }
+    },
+    finish() {
+      try {
+        decoder.decode();
+      } catch {
+        fail();
+      }
+    },
+  };
+}
+
+export async function validateTxtStream(chunksIterable) {
+  const validator = createTxtStreamValidator();
+  for await (const chunk of chunksIterable) {
+    validator.push(chunk);
+  }
+  validator.finish();
+}
+
+export async function validateDigitalFile({ tempPath, originalName, mimeType, sizeBytes }) {
+  if (!tempPath || sizeBytes == null) {
+    throw httpError(400, "A file is required");
+  }
+  const extension = extensionOf(originalName);
+  const sample = await readSample(tempPath, extension === ".txt" ? 8192 : 16);
+  const validated = validateFileSample({ sample, originalName, mimeType, sizeBytes });
+  if (extension === ".txt") {
+    await validateTxtStream(createReadStream(tempPath));
+  }
+  return validated;
 }
 
 // ---------- GridFS operations ----------
@@ -216,8 +267,6 @@ export function openStoredFileStream(fileId) {
  */
 export async function attachDigitalFile(productDoc, file, deps = {}) {
   const store = deps.storeFile || storeFile;
-  const remove = deps.deleteStoredFile || deleteStoredFile;
-  const updateProduct = deps.updateProductFileMetadata || defaultUpdateMetadata;
 
   const validated = await validateDigitalFile(file);
 
@@ -232,6 +281,23 @@ export async function attachDigitalFile(productDoc, file, deps = {}) {
     throw httpError(502, "File storage failed");
   }
 
+  return attachStoredFile(
+    productDoc,
+    { fileId: stored.fileId, sizeBytes: stored.sizeBytes, validated },
+    deps
+  );
+}
+
+/**
+ * Point a product at an already-stored GridFS file (steps 3–5 of
+ * the attach orchestration above). Chunked finalization calls
+ * this directly with its assembled file.
+ */
+export async function attachStoredFile(productDoc, { fileId, sizeBytes, validated }, deps = {}) {
+  const remove = deps.deleteStoredFile || deleteStoredFile;
+  const updateProduct = deps.updateProductFileMetadata || defaultUpdateMetadata;
+
+  const stored = { fileId, sizeBytes };
   const now = new Date();
   const digitalFile = {
     fileId: stored.fileId,
@@ -262,6 +328,523 @@ export async function attachDigitalFile(productDoc, file, deps = {}) {
   }
 
   return updated;
+}
+
+// ---------- Chunked uploads (Vercel-compatible) ----------
+//
+// Large single-request uploads cannot cross Vercel's ~4.5MB
+// incoming-body limit, so sellers upload 3MiB raw chunks instead.
+// Each chunk and one zero-byte manifest are temporary GridFS files
+// in the SAME bucket (metadata.kind discriminates them); no new
+// collection is created and temp chunks are never referenced by
+// products or public serializers. Finalization streams chunks in
+// index order into the real digital-product file and attaches it
+// through attachStoredFile above. Sessions expire after 24h and
+// are swept lazily (no cron/background workers).
+
+export const CHUNK_SIZE_BYTES = 3 * 1024 * 1024;
+const SESSION_TTL_MS = 24 * 60 * 60 * 1000;
+const FINALIZE_LEASE_MS = 10 * 60 * 1000;
+const SESSION_KIND = "upload-session";
+const CHUNK_KIND = "upload-chunk";
+
+let chunkIndexPromise = null;
+
+const LEGACY_CHUNK_INDEX = "product_files_session_chunk_idx";
+const UNIQUE_CHUNK_INDEX = "product_files_session_chunk_uidx";
+
+export async function ensureChunkIndexes() {
+  if (!chunkIndexPromise) {
+    chunkIndexPromise = (async () => {
+      const files = getDB().collection("product_files.files");
+      const existing = await files.indexes();
+      if (existing.some((idx) => idx.name === UNIQUE_CHUNK_INDEX)) {
+        return;
+      }
+      // Migration safety: never delete data to force the unique
+      // index. If pre-existing duplicate (sessionId, index) chunk
+      // records exist (possible under the old non-unique index),
+      // fail loudly instead so they can be cleaned up deliberately.
+      const duplicate = await files
+        .aggregate([
+          { $match: { "metadata.kind": CHUNK_KIND } },
+          {
+            $group: {
+              _id: { s: "$metadata.sessionId", i: "$metadata.index" },
+              n: { $sum: 1 },
+            },
+          },
+          { $match: { n: { $gt: 1 } } },
+          { $limit: 1 },
+        ])
+        .next();
+      if (duplicate) {
+        throw new Error(
+          "Duplicate upload chunks already exist; clean them up before enabling the unique chunk index"
+        );
+      }
+      if (existing.some((idx) => idx.name === LEGACY_CHUNK_INDEX)) {
+        await files.dropIndex(LEGACY_CHUNK_INDEX);
+      }
+      await files.createIndex(
+        { "metadata.sessionId": 1, "metadata.index": 1 },
+        {
+          name: UNIQUE_CHUNK_INDEX,
+          unique: true,
+          partialFilterExpression: { "metadata.kind": CHUNK_KIND },
+        }
+      );
+    })().catch((err) => {
+      chunkIndexPromise = null;
+      throw err;
+    });
+  }
+  return chunkIndexPromise;
+}
+
+function sha256Hex(buffer) {
+  return createHash("sha256").update(buffer).digest("hex");
+}
+
+async function findManifest(sessionId) {
+  return getBucket()
+    .find({ "metadata.sessionId": sessionId, "metadata.kind": SESSION_KIND })
+    .next();
+}
+
+async function findChunks(sessionId) {
+  const docs = await getBucket()
+    .find({ "metadata.sessionId": sessionId, "metadata.kind": CHUNK_KIND })
+    .toArray();
+  return docs.sort((a, b) => (a.metadata?.index ?? 0) - (b.metadata?.index ?? 0));
+}
+
+async function deleteSessionFiles(manifest) {
+  const bucket = getBucket();
+  const chunks = await findChunks(manifest.metadata.sessionId);
+  for (const chunk of chunks) {
+    await bucket.delete(chunk._id).catch(() => {});
+  }
+  await bucket.delete(manifest._id).catch(() => {});
+}
+
+async function sweepExpiredSessions(sellerId) {
+  const nowIso = new Date().toISOString();
+  const expired = await getBucket()
+    .find({
+      "metadata.kind": SESSION_KIND,
+      "metadata.sellerId": String(sellerId),
+      "metadata.expiresAt": { $lt: nowIso },
+    })
+    .toArray();
+  for (const manifest of expired) {
+    await deleteSessionFiles(manifest);
+  }
+}
+
+function isExpired(manifest) {
+  return new Date(manifest.metadata.expiresAt).getTime() < Date.now();
+}
+
+async function loadSessionOr404(sessionId, { productId, sellerId }) {
+  await ensureChunkIndexes();
+  const manifest = await findManifest(sessionId);
+  if (
+    !manifest ||
+    String(manifest.metadata.productId) !== String(productId) ||
+    String(manifest.metadata.sellerId) !== String(sellerId)
+  ) {
+    throw httpError(404, "Upload session not found");
+  }
+  if (manifest.metadata.status === "uploading" && isExpired(manifest)) {
+    await deleteSessionFiles(manifest);
+    throw httpError(410, "Upload session has expired. Please start a new upload.");
+  }
+  return manifest;
+}
+
+export async function createUploadSession(productDoc, sellerId, body) {
+  if (!body || typeof body !== "object" || Array.isArray(body)) {
+    throw httpError(400, "Request body must be a JSON object");
+  }
+  const extra = Object.keys(body).filter(
+    (key) => !["fileName", "mimeType", "sizeBytes"].includes(key)
+  );
+  if (extra.length > 0) {
+    throw httpError(400, "Only fileName, mimeType and sizeBytes may be provided");
+  }
+  const { fileName, mimeType, sizeBytes } = body;
+  if (typeof fileName !== "string" || !fileName.trim()) {
+    throw httpError(400, "fileName is required");
+  }
+  if (!Number.isInteger(sizeBytes)) {
+    throw httpError(400, "sizeBytes must be an integer");
+  }
+  if (sizeBytes > MAX_FILE_SIZE_BYTES) {
+    throw httpError(413, "File exceeds the maximum size of 100 MB");
+  }
+  if (sizeBytes < 1) {
+    throw httpError(400, "File is empty");
+  }
+  const extension = extensionOf(fileName);
+  const canonicalMime = MIME_BY_EXTENSION[extension];
+  if (!canonicalMime) {
+    throw httpError(400, "Unsupported file type");
+  }
+  if (mimeType && mimeType !== canonicalMime) {
+    throw httpError(400, "File type does not match its extension");
+  }
+
+  await ensureChunkIndexes();
+  await sweepExpiredSessions(sellerId);
+
+  const sessionId = randomUUID();
+  const now = new Date();
+  const expiresAt = new Date(now.getTime() + SESSION_TTL_MS);
+  const totalChunks = Math.ceil(sizeBytes / CHUNK_SIZE_BYTES);
+  const bucket = getBucket();
+  const uploadStream = bucket.openUploadStream(`upload-session-${sessionId}`, {
+    contentType: "application/json",
+    metadata: {
+      kind: SESSION_KIND,
+      sessionId,
+      productId: String(productDoc._id),
+      sellerId: String(sellerId),
+      status: "uploading",
+      originalName: sanitizeOriginalName(fileName),
+      mimeType: canonicalMime,
+      extension,
+      sizeBytes,
+      chunkSize: CHUNK_SIZE_BYTES,
+      totalChunks,
+      createdAt: now.toISOString(),
+      expiresAt: expiresAt.toISOString(),
+    },
+  });
+  await new Promise((resolve, reject) => {
+    uploadStream.on("error", reject);
+    uploadStream.on("finish", resolve);
+    uploadStream.end();
+  });
+
+  return {
+    sessionId,
+    chunkSize: CHUNK_SIZE_BYTES,
+    totalChunks,
+    expiresAt: expiresAt.toISOString(),
+  };
+}
+
+export async function getUploadSessionStatus(productDoc, sellerId, sessionId) {
+  const manifest = await loadSessionOr404(sessionId, {
+    productId: productDoc._id,
+    sellerId,
+  });
+  const chunks = await findChunks(sessionId);
+  return {
+    sessionId,
+    status: manifest.metadata.status,
+    totalChunks: manifest.metadata.totalChunks,
+    chunkSize: manifest.metadata.chunkSize,
+    sizeBytes: manifest.metadata.sizeBytes,
+    expiresAt: manifest.metadata.expiresAt,
+    receivedIndexes: chunks.map((c) => c.metadata.index),
+  };
+}
+
+export async function putUploadChunk(productDoc, sellerId, sessionId, index, buffer) {
+  if (!Buffer.isBuffer(buffer)) {
+    throw httpError(400, "Chunk body must be raw bytes");
+  }
+  if (!Number.isInteger(index) || index < 0) {
+    throw httpError(400, "Invalid chunk index");
+  }
+  const manifest = await loadSessionOr404(sessionId, {
+    productId: productDoc._id,
+    sellerId,
+  });
+  const meta = manifest.metadata;
+  if (meta.status !== "uploading") {
+    throw httpError(409, "Upload session is no longer accepting chunks");
+  }
+  if (index >= meta.totalChunks) {
+    throw httpError(400, "Chunk index out of range");
+  }
+  const expectedLength =
+    index < meta.totalChunks - 1
+      ? meta.chunkSize
+      : meta.sizeBytes - index * meta.chunkSize;
+  if (buffer.length !== expectedLength) {
+    throw httpError(
+      400,
+      `Chunk size mismatch: expected ${expectedLength} bytes, received ${buffer.length}`
+    );
+  }
+
+  const hash = sha256Hex(buffer);
+  const bucket = getBucket();
+  const existing = await bucket
+    .find({
+      "metadata.sessionId": sessionId,
+      "metadata.kind": CHUNK_KIND,
+      "metadata.index": index,
+    })
+    .next();
+  if (existing) {
+    if (existing.length === buffer.length && existing.metadata?.sha256 === hash) {
+      return { sessionId, index, duplicate: true };
+    }
+    throw httpError(409, "Conflicting chunk already received for this index");
+  }
+
+  const uploadStream = bucket.openUploadStream(`${sessionId}-${index}.part`, {
+    contentType: "application/octet-stream",
+    metadata: {
+      kind: CHUNK_KIND,
+      sessionId,
+      index,
+      productId: String(productDoc._id),
+      sellerId: String(sellerId),
+      sha256: hash,
+    },
+  });
+  try {
+    await new Promise((resolve, reject) => {
+      uploadStream.on("error", reject);
+      uploadStream.on("finish", resolve);
+      uploadStream.end(buffer);
+    });
+  } catch (err) {
+    // Clean up ONLY this loser's own GridFS file (never the winner's
+    // distinct file) so no orphan chunk data remains either way.
+    await bucket.delete(uploadStream.id).catch(() => {});
+    await getDB()
+      .collection("product_files.chunks")
+      .deleteMany({ files_id: uploadStream.id })
+      .catch(() => {});
+    const isDuplicateKey =
+      err?.code === 11000 || err?.codeName === "DuplicateKey";
+    if (!isDuplicateKey) throw err;
+    // Lost a concurrent-insert race: evaluate against the winner.
+    const winner = await bucket
+      .find({
+        "metadata.sessionId": sessionId,
+        "metadata.kind": CHUNK_KIND,
+        "metadata.index": index,
+      })
+      .next();
+    if (winner && winner.length === buffer.length && winner.metadata?.sha256 === hash) {
+      return { sessionId, index, duplicate: true };
+    }
+    throw httpError(409, "Conflicting chunk already received for this index");
+  }
+  return { sessionId, index, duplicate: false };
+}
+
+async function readStreamHead(fileId, byteCount) {
+  const stream = getBucket().openDownloadStream(fileId);
+  const parts = [];
+  let collected = 0;
+  for await (const chunk of stream) {
+    parts.push(chunk);
+    collected += chunk.length;
+    if (collected >= byteCount) break;
+  }
+  stream.destroy();
+  return Buffer.concat(parts).subarray(0, byteCount);
+}
+
+export async function completeUploadSession(productDoc, sellerId, sessionId, deps = {}) {
+  const updateMetadata = deps.updateProductFileMetadata || defaultUpdateMetadata;
+  const manifest = await loadSessionOr404(sessionId, {
+    productId: productDoc._id,
+    sellerId,
+  });
+  const files = getDB().collection("product_files.files");
+
+  // Idempotent retry after a successful finalization.
+  if (manifest.metadata.status === "completed") {
+    const current = await getDB()
+      .collection(PRODUCTS_COLLECTION)
+      .findOne({ _id: productDoc._id });
+    return current;
+  }
+
+  // Claim finalization (conditional flip). A fresh "completing"
+  // claim blocks concurrent completes; a stale one (crashed
+  // finalizer) is reclaimed by matching its old timestamp.
+  const now = new Date();
+  let claimed = await files.findOneAndUpdate(
+    {
+      _id: manifest._id,
+      "metadata.status": "uploading",
+    },
+    {
+      $set: {
+        "metadata.status": "completing",
+        "metadata.finalizeStartedAt": now.toISOString(),
+      },
+    },
+    { returnDocument: "after" }
+  );
+  let claimedDoc =
+    claimed && typeof claimed === "object" && "value" in claimed ? claimed.value : claimed;
+  if (!claimedDoc) {
+    const fresh = await findManifest(sessionId);
+    if (fresh?.metadata.status === "completed") {
+      return getDB()
+        .collection(PRODUCTS_COLLECTION)
+        .findOne({ _id: productDoc._id });
+    }
+    const startedAt = new Date(fresh?.metadata.finalizeStartedAt || 0).getTime();
+    if (!fresh || Date.now() - startedAt < FINALIZE_LEASE_MS) {
+      throw httpError(409, "Upload finalization is already in progress");
+    }
+    claimed = await files.findOneAndUpdate(
+      {
+        _id: manifest._id,
+        "metadata.status": "completing",
+        "metadata.finalizeStartedAt": fresh.metadata.finalizeStartedAt,
+      },
+      {
+        $set: {
+          "metadata.status": "completing",
+          "metadata.finalizeStartedAt": now.toISOString(),
+        },
+      },
+      { returnDocument: "after" }
+    );
+    claimedDoc =
+      claimed && typeof claimed === "object" && "value" in claimed ? claimed.value : claimed;
+    if (!claimedDoc) {
+      throw httpError(409, "Upload finalization is already in progress");
+    }
+  }
+
+  const meta = claimedDoc.metadata;
+  const bucket = getBucket();
+  let assembledFileId = null;
+  try {
+    const chunks = await findChunks(sessionId);
+    if (chunks.length !== meta.totalChunks) {
+      throw httpError(
+        400,
+        `Upload incomplete: received ${chunks.length} of ${meta.totalChunks} chunks`
+      );
+    }
+    let total = 0;
+    for (let i = 0; i < chunks.length; i += 1) {
+      const chunk = chunks[i];
+      const expected =
+        i < meta.totalChunks - 1
+          ? meta.chunkSize
+          : meta.sizeBytes - i * meta.chunkSize;
+      if (chunk.metadata.index !== i || chunk.length !== expected) {
+        throw httpError(400, "Upload chunks are incomplete or corrupted");
+      }
+      total += chunk.length;
+    }
+    if (total !== meta.sizeBytes) {
+      throw httpError(400, "Upload size does not match the declared file size");
+    }
+
+    const sample = await readStreamHead(
+      chunks[0]._id,
+      meta.extension === ".txt" ? 8192 : 16
+    );
+    const validated = validateFileSample({
+      sample,
+      originalName: meta.originalName,
+      mimeType: meta.mimeType,
+      sizeBytes: total,
+    });
+
+    // Whole-file TXT validation across every chunk (streaming, so
+    // multibyte sequences split over chunk/sample boundaries are
+    // handled). Runs before any final file is created; on failure
+    // the catch below releases the session with the product's
+    // previous file untouched.
+    if (validated.extension === ".txt") {
+      const validator = createTxtStreamValidator();
+      for (const chunk of chunks) {
+        for await (const part of bucket.openDownloadStream(chunk._id)) {
+          validator.push(part);
+        }
+      }
+      validator.finish();
+    }
+
+    const storageFilename = `${productDoc._id}-${randomUUID()}${validated.extension}`;
+    const uploadStream = bucket.openUploadStream(storageFilename, {
+      contentType: validated.mimeType,
+      metadata: { productId: String(productDoc._id), kind: "digital-product" },
+    });
+    assembledFileId = uploadStream.id;
+    const finished = new Promise((resolve, reject) => {
+      uploadStream.on("error", reject);
+      uploadStream.on("finish", resolve);
+    });
+    for (const chunk of chunks) {
+      await new Promise((resolve, reject) => {
+        const readStream = bucket.openDownloadStream(chunk._id);
+        readStream.on("error", reject);
+        readStream.on("end", resolve);
+        readStream.pipe(uploadStream, { end: false });
+      });
+    }
+    uploadStream.end();
+    await finished;
+
+    const updated = await attachStoredFile(
+      productDoc,
+      { fileId: assembledFileId, sizeBytes: total, validated },
+      { updateProductFileMetadata: updateMetadata }
+    );
+
+    await files.updateOne(
+      { _id: claimedDoc._id },
+      {
+        $set: {
+          "metadata.status": "completed",
+          "metadata.finalFileId": String(assembledFileId),
+          "metadata.completedAt": new Date().toISOString(),
+        },
+      }
+    );
+    for (const chunk of chunks) {
+      await bucket.delete(chunk._id).catch(() => {});
+    }
+    return updated;
+  } catch (err) {
+    // Compensation: remove any partially assembled final file and
+    // release the session back to "uploading" for a safe retry.
+    // The product's previously attached file is never touched here.
+    if (assembledFileId) {
+      await bucket.delete(assembledFileId).catch(() => {});
+    }
+    await files
+      .updateOne(
+        { _id: claimedDoc._id, "metadata.status": "completing" },
+        { $set: { "metadata.status": "uploading" } }
+      )
+      .catch(() => {});
+    throw err;
+  }
+}
+
+export async function abortUploadSession(productDoc, sellerId, sessionId) {
+  const manifest = await loadSessionOr404(sessionId, {
+    productId: productDoc._id,
+    sellerId,
+  });
+  if (manifest.metadata.status === "completing") {
+    throw httpError(409, "Upload finalization is in progress");
+  }
+  if (manifest.metadata.status === "completed") {
+    throw httpError(409, "Upload already completed");
+  }
+  await deleteSessionFiles(manifest);
+  return { sessionId, aborted: true };
 }
 
 async function defaultUpdateMetadata(productObjectId, setFields) {

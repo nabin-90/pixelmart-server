@@ -119,6 +119,101 @@ export async function uploadSellerProductFile(req, res, next) {
   }
 }
 
+// ---------- Chunked digital-file uploads ----------
+
+export async function createSellerProductFileUpload(req, res, next) {
+  try {
+    const product = await products.getProductById(req.params.id);
+    const session = await productFiles.createUploadSession(
+      product,
+      req.user.id,
+      req.body
+    );
+    res.status(201).json({
+      success: true,
+      message: "Upload session created successfully",
+      data: session,
+    });
+  } catch (err) {
+    next(err);
+  }
+}
+
+export async function getSellerProductFileUpload(req, res, next) {
+  try {
+    const product = await products.getProductById(req.params.id);
+    const data = await productFiles.getUploadSessionStatus(
+      product,
+      req.user.id,
+      req.params.sessionId
+    );
+    res.status(200).json({
+      success: true,
+      message: "Upload session fetched successfully",
+      data,
+    });
+  } catch (err) {
+    next(err);
+  }
+}
+
+export async function putSellerProductFileChunk(req, res, next) {
+  try {
+    const product = await products.getProductById(req.params.id);
+    const index = Number(req.params.index);
+    const data = await productFiles.putUploadChunk(
+      product,
+      req.user.id,
+      req.params.sessionId,
+      index,
+      req.body
+    );
+    res.status(200).json({
+      success: true,
+      message: "Chunk received successfully",
+      data,
+    });
+  } catch (err) {
+    next(err);
+  }
+}
+
+export async function completeSellerProductFileUpload(req, res, next) {
+  try {
+    const product = await products.getProductById(req.params.id);
+    const updated = await productFiles.completeUploadSession(
+      product,
+      req.user.id,
+      req.params.sessionId
+    );
+    res.status(200).json({
+      success: true,
+      message: "Digital file uploaded successfully",
+      data: products.serializeProduct(updated),
+    });
+  } catch (err) {
+    next(err);
+  }
+}
+
+export async function abortSellerProductFileUpload(req, res, next) {
+  try {
+    const product = await products.getProductById(req.params.id);
+    const data = await productFiles.abortUploadSession(
+      product,
+      req.user.id,
+      req.params.sessionId
+    );
+    res.status(200).json({
+      success: true,
+      message: "Upload aborted successfully",
+      data,
+    });
+  } catch (err) {
+    next(err);
+  }
+}
+
 export async function deleteSellerProduct(req, res, next) {
   try {
     const doc = await products.archiveProduct(req.params.id);

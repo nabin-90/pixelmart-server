@@ -315,6 +315,17 @@ as the transaction identifier (unpaid orders report `null`).
 | `PATCH /api/seller/products/:id` | Update own product; any change resets status to `pending` and clears the rejection reason |
 | `DELETE /api/seller/products/:id` | Archive own product (soft delete; never publicly visible) |
 | `POST /api/seller/products/:id/file` | Upload/replace the product's private digital file (multipart, single `file` field, ≤100 MB). Only the owning seller. See below |
+| `POST /api/seller/products/:id/file-uploads` | Create a chunked upload session (Vercel-safe). Body `{fileName, mimeType, sizeBytes}` only; returns `{sessionId, chunkSize (3MiB), totalChunks, expiresAt}` |
+| `GET /api/seller/products/:id/file-uploads/:sessionId` | Session status + `receivedIndexes` (resume support); expired sessions are cleaned up and return `410` |
+| `PUT /api/seller/products/:id/file-uploads/:sessionId/chunks/:index` | Raw `application/octet-stream` chunk (exactly the expected length; SHA-256 verified server-side). Identical retry → `200 {duplicate:true}`; conflicting bytes → `409` |
+| `POST /api/seller/products/:id/file-uploads/:sessionId/complete` | Validate completeness/size/signatures, assemble chunks in order into GridFS, attach via the normal flow (product back to `pending`, old file swapped out). Idempotent; concurrent completes yield one final file |
+| `DELETE /api/seller/products/:id/file-uploads/:sessionId` | Abort an unfinished session (manifest + chunks removed; attached product file never touched) |
+
+Chunked uploads store manifest/chunks as temporary GridFS files in
+the same `product_files` bucket (never publicly exposed, deleted on
+finalize/abort/expiry) and support the full 100 MB limit under
+Vercel's ~4.5 MB per-request cap. The single-request endpoint above
+remains for compatibility.
 
 Digital files are stored privately in MongoDB GridFS
 (`product_files` bucket) — never exposed through public URLs.
