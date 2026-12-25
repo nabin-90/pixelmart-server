@@ -1,12 +1,17 @@
-import { pingDB } from "../config/db.js";
+import { connectDB, pingDB } from "../config/db.js";
 import { env } from "../config/env.js";
 
 export async function getHealth(req, res) {
   let databaseStatus = "disconnected";
   try {
+    // Mounted before the DB-init middleware, so initialize here:
+    // on Vercel (app-only entry) this first health check performs
+    // the lazy connect; failures keep the structured 503 shape.
+    await connectDB();
     await pingDB();
     databaseStatus = "connected";
   } catch {
+    console.error("Database connection failed");
     databaseStatus = "disconnected";
   }
 

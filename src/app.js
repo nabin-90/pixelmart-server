@@ -25,6 +25,7 @@ import aiRoutes from "./routes/ai.routes.js";
 import statsRoutes from "./routes/stats.routes.js";
 import stripeWebhookRoutes from "./routes/stripe-webhook.routes.js";
 import errorHandler from "./middleware/error-handler.js";
+import { connectDB } from "./config/db.js";
 import notFound from "./middleware/not-found.js";
 
 const app = express();
@@ -45,14 +46,38 @@ app.use(
   })
 );
 
-// Webhook first: signature verification needs the raw body bytes,
+// Health/root routes run BEFORE database initialization so the
+// structured health response (200 connected / 503 disconnected)
+// survives even when MongoDB is unreachable. The health
+// controller itself awaits connectDB (see health.controller.js).
+app.use("/", healthRoutes);
+
+// Serverless-safe database initialization: server.js connects at
+// boot for local runs, but Vercel only imports this app — so the
+// first request on each warm instance lazily connects here.
+// connectDB caches one in-flight promise + client per process, so
+// concurrent first requests share a single connection attempt and
+// later requests reuse it. Failures never reach controllers.
+app.use(async (req, _res, next) => {
+  try {
+    await connectDB();
+    next();
+  } catch {
+    console.error("Database connection failed");
+    const err = new Error("Database unavailable");
+    // Ordinary APIs: sanitized 503. The Stripe webhook keeps its
+    // existing contract — 500 so Stripe retries delivery.
+    err.statusCode = req.path.startsWith("/api/stripe") ? 500 : 503;
+    next(err);
+  }
+});
+
+// Webhook next: signature verification needs the raw body bytes,
 // before the global JSON parser consumes the request.
 app.use("/api/stripe", stripeWebhookRoutes);
 
 app.use(express.json({ limit: "100kb" }));
 app.use(express.urlencoded({ extended: true, limit: "100kb" }));
-
-app.use("/", healthRoutes);
 app.use("/api/auth", authRoutes);
 app.use("/api/categories", categoryRoutes);
 app.use("/api/products", productRoutes);

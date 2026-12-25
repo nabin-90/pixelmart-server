@@ -463,7 +463,13 @@ describe("expired and failed events", () => {
 });
 
 describe("database failure handling", () => {
-  it("returns 500 so Stripe retries (and recovers afterwards)", async () => {
+  // Phase 15L-E.2: the app-level middleware lazily (re)connects on
+  // the first request after a drop, so closing the client no
+  // longer simulates an outage — the webhook self-heals and
+  // processes the event. A genuinely unreachable database still
+  // fails the webhook with 500 (so Stripe retries), covered by
+  // db-init-failure.integration.test.js.
+  it("reconnects after a dropped connection and processes the event", async () => {
     const event = makeEvent(
       "checkout.session.completed",
       sessionObject(orders.dbFailure)
@@ -485,12 +491,12 @@ describe("database failure handling", () => {
         body: payload,
       });
       await res.text();
-      assert.equal(res.status, 500);
+      assert.equal(res.status, 200);
     } finally {
       db = await dbModule.connectDB();
     }
 
     const doc = await freshOrder(orders.dbFailure);
-    assert.equal(doc.status, "pending_payment");
+    assert.equal(doc.status, "paid");
   });
 });
