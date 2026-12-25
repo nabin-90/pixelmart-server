@@ -39,6 +39,38 @@ function getBucket() {
   return new GridFSBucket(getDB(), { bucketName: PRODUCT_FILES_BUCKET });
 }
 
+/**
+ * Browser-reported MIME aliases equivalent to the canonical type
+ * for an extension (mirrors the client validator). Windows Chrome
+ * reports ZIP files as `application/x-zip-compressed`; the generic
+ * `application/octet-stream` (and empty values) mean the browser
+ * could not determine a type, so the extension governs and the
+ * signature checks below remain authoritative. Concrete mismatches
+ * are still rejected. Stored mimeType is always the canonical one.
+ */
+const MIME_ALIASES_BY_EXTENSION = {
+  ".zip": ["application/x-zip-compressed"],
+};
+
+const GENERIC_MIME_TYPE = "application/octet-stream";
+
+export function normalizeMimeType(raw) {
+  return String(raw || "")
+    .trim()
+    .toLowerCase()
+    .split(";")[0]
+    .trim();
+}
+
+export function isCompatibleMimeType(extension, rawMimeType) {
+  const canonicalMime = MIME_BY_EXTENSION[extension];
+  if (!canonicalMime) return false;
+  const mime = normalizeMimeType(rawMimeType);
+  if (!mime) return true;
+  if (mime === canonicalMime || mime === GENERIC_MIME_TYPE) return true;
+  return (MIME_ALIASES_BY_EXTENSION[extension] || []).includes(mime);
+}
+
 function extensionOf(originalName) {
   const lower = String(originalName || "").toLowerCase();
   const dot = lower.lastIndexOf(".");
@@ -131,7 +163,7 @@ export function validateFileSample({ sample, originalName, mimeType, sizeBytes }
   if (!canonicalMime) {
     throw httpError(400, "Unsupported file type");
   }
-  if (mimeType && mimeType !== canonicalMime) {
+  if (!isCompatibleMimeType(extension, mimeType)) {
     throw httpError(400, "File type does not match its extension");
   }
 
@@ -491,7 +523,7 @@ export async function createUploadSession(productDoc, sellerId, body) {
   if (!canonicalMime) {
     throw httpError(400, "Unsupported file type");
   }
-  if (mimeType && mimeType !== canonicalMime) {
+  if (!isCompatibleMimeType(extension, mimeType)) {
     throw httpError(400, "File type does not match its extension");
   }
 

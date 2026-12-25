@@ -556,6 +556,85 @@ describe("concurrent chunk PUTs (Phase 15K-B.2)", () => {
   });
 });
 
+describe("MIME compatibility (Phase 15K-D.2B)", () => {
+  async function singleShot(productId, token, filename, contentType, bytes) {
+    const form = new FormData();
+    form.append("file", new Blob([bytes], { type: contentType }), filename);
+    const res = await fetch(base + `/api/seller/products/${productId}/file`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${token}` },
+      body: form,
+    });
+    const data = await res.json().catch(() => ({}));
+    return { status: res.status, body: data };
+  }
+
+  it("chunked session accepts ZIP alias and stores canonical MIME", async () => {
+    const token = await tokenFor(users.seller1);
+    const { status, body } = await createSession(products.second._id, token, {
+      fileName: "alias.zip",
+      mimeType: "application/x-zip-compressed",
+      sizeBytes: SMALL_ZIP.length,
+    });
+    assert.equal(status, 201, JSON.stringify(body));
+    const manifest = await bucket
+      .find({ "metadata.sessionId": body.data.sessionId, "metadata.kind": "upload-session" })
+      .next();
+    assert.equal(manifest.metadata.mimeType, "application/zip");
+    await req("DELETE", `/api/seller/products/${products.second._id}/file-uploads/${body.data.sessionId}`, { token });
+  });
+
+  it("chunked session accepts octet-stream for pdf/epub and stores canonical MIME", async () => {
+    const token = await tokenFor(users.seller1);
+    for (const [fileName, canonical] of [["doc.pdf", "application/pdf"], ["book.epub", "application/epub+zip"]]) {
+      const { status, body } = await createSession(products.second._id, token, {
+        fileName,
+        mimeType: "application/octet-stream",
+        sizeBytes: 100,
+      });
+      assert.equal(status, 201, `${fileName}: ${JSON.stringify(body)}`);
+      const manifest = await bucket
+        .find({ "metadata.sessionId": body.data.sessionId, "metadata.kind": "upload-session" })
+        .next();
+      assert.equal(manifest.metadata.mimeType, canonical);
+      await req("DELETE", `/api/seller/products/${products.second._id}/file-uploads/${body.data.sessionId}`, { token });
+    }
+  });
+
+  it("chunked session rejects concrete MIME mismatches", async () => {
+    const token = await tokenFor(users.seller1);
+    assert.equal(
+      (await createSession(products.second._id, token, { fileName: "x.zip", mimeType: "text/plain", sizeBytes: 100 })).status,
+      400
+    );
+    assert.equal(
+      (await createSession(products.second._id, token, { fileName: "x.pdf", mimeType: "application/zip", sizeBytes: 100 })).status,
+      400
+    );
+  });
+
+  it("single-shot accepts ZIP alias and octet-stream, storing canonical MIME", async () => {
+    const token = await tokenFor(users.seller1);
+    const alias = await singleShot(products.second._id, token, "a.zip", "application/x-zip-compressed", SMALL_ZIP);
+    assert.equal(alias.status, 200, JSON.stringify(alias.body));
+    let doc = await db.collection("products").findOne({ _id: products.second._id });
+    assert.equal(doc.digitalFile.mimeType, "application/zip");
+
+    const generic = await singleShot(products.second._id, token, "b.zip", "application/octet-stream", SMALL_ZIP);
+    assert.equal(generic.status, 200, JSON.stringify(generic.body));
+    doc = await db.collection("products").findOne({ _id: products.second._id });
+    assert.equal(doc.digitalFile.mimeType, "application/zip");
+  });
+
+  it("invalid signatures stay rejected even with an accepted generic MIME", async () => {
+    const token = await tokenFor(users.seller1);
+    // ZIP bytes declared as .pdf with octet-stream: MIME passes,
+    // magic-byte validation must still reject.
+    const { status } = await singleShot(products.second._id, token, "fake.pdf", "application/octet-stream", SMALL_ZIP);
+    assert.equal(status, 400);
+  });
+});
+
 describe("download entitlement regression", () => {
   it("paid buyer can download the chunked-assembled file byte-identically", async () => {
     // Approve the main product (test fixture only) and seed a paid order.
